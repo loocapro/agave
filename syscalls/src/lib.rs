@@ -28,6 +28,7 @@ use {
         execution_budget::{SVMTransactionExecutionBudget, SVMTransactionExecutionCost},
         invoke_context::InvokeContext,
         memory::{MemoryTranslationError, translate_vm_slice},
+        pda,
         program_cache::env::ProgramRuntimeEnvironment,
         stable_log, translate_slice_inner, translate_type_inner,
     },
@@ -812,7 +813,7 @@ impl BuiltinFunctionDefinition<InvokeContext<'_, '_>> for SyscallCreateProgramAd
             abi,
         )?;
 
-        let Ok(new_address) = Pubkey::create_program_address(&seeds, program_id) else {
+        let Ok(new_address) = pda::create_program_address(&seeds, program_id) else {
             return Ok(1);
         };
         translate_mut!(
@@ -858,9 +859,7 @@ impl BuiltinFunctionDefinition<InvokeContext<'_, '_>> for SyscallTryFindProgramA
                 let mut seeds_with_bump = seeds.to_vec();
                 seeds_with_bump.push(&bump_seed);
 
-                if let Ok(new_address) =
-                    Pubkey::create_program_address(&seeds_with_bump, program_id)
-                {
+                if let Ok(new_address) = pda::create_program_address(&seeds_with_bump, program_id) {
                     translate_mut!(
                         invoke_context,
                         abi,

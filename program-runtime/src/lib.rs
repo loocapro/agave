@@ -11,6 +11,7 @@ pub mod invoke_context;
 pub mod mem_pool;
 pub mod memory;
 pub mod memory_context;
+pub mod pda;
 pub mod program_cache;
 pub mod serialization;
 pub mod stable_log;
