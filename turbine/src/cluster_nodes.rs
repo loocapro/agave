@@ -1,6 +1,5 @@
 use {
     crate::{broadcast_stage::BroadcastStage, retransmit_stage::RetransmitStage},
-    itertools::Either,
     lazy_lru::LruCache,
     rand::{Rng, SeedableRng, seq::SliceRandom},
     rand_chacha::ChaCha8Rng,
@@ -239,13 +238,17 @@ impl ClusterNodes<RetransmitStage> {
                 weighted_shuffle.remove_index(*index);
             }
             let mut rng = turbine_rng(slot_leader, shred);
-            let (index, peers) = get_retransmit_peers(
-                fanout,
-                |k| self.nodes[k].pubkey() == &self.pubkey,
-                weighted_shuffle.shuffle(&mut rng),
-            );
+            let mut shuffle = weighted_shuffle.shuffle(&mut rng);
+            let search_limit = get_search_limit(fanout, self.nodes.len());
+            let Some(index) = shuffle
+                .by_ref()
+                .take(search_limit)
+                .position(|k| self.nodes[k].pubkey() == &self.pubkey)
+            else {
+                return Ok((get_root_distance(search_limit, fanout), Vec::new()));
+            };
             let protocol = get_broadcast_protocol(shred);
-            let peers = peers
+            let peers = get_retransmit_children(fanout, index, shuffle)
                 .filter_map(|k| self.nodes[k].contact_info()?.tvu(protocol))
                 .filter(|addr| !addr.is_ipv6() && socket_addr_space.check(addr))
                 .collect();
@@ -457,6 +460,47 @@ fn dedup_tvu_addrs(nodes: &mut Vec<Node>) {
 // Each other node retransmits shreds to fanout many nodes in the next layer.
 // For example the node k in the 1st layer will retransmit to nodes:
 // fanout + k, 2*fanout + k, ..., fanout*fanout + k
+// Children of the node at `index`, given the shuffle drawn up to and
+// including that node.
+fn get_retransmit_children<T>(
+    fanout: usize,
+    index: usize,
+    mut nodes: impl Iterator<Item = T>,
+) -> impl Iterator<Item = T> {
+    // Node's index within its neighborhood.
+    let offset = index.saturating_sub(1) % fanout;
+    // First node in the neighborhood.
+    let anchor = index - offset;
+    let step = if index == 0 { 1 } else { fanout };
+    (anchor * fanout + offset + 1..)
+        .step_by(step)
+        .take(fanout)
+        .scan(index, move |state, k| -> Option<T> {
+            let peer = nodes.by_ref().nth(k - *state - 1)?;
+            *state = k;
+            Some(peer)
+        })
+}
+
+// Number of leading positions of the shuffle that have to be drawn to place
+// this node in the tree. When the tree has no third layer, only the root and
+// the first layer have children and every other node is two hops from the
+// root, so the first fanout + 1 positions settle both: a node not among them
+// retransmits to nobody and need not draw the rest of the shuffle. A tree
+// with a third layer needs the whole shuffle.
+fn get_search_limit(fanout: usize, num_nodes: usize) -> usize {
+    let two_layers = fanout
+        .saturating_add(1)
+        .saturating_mul(fanout)
+        .saturating_add(1);
+    if num_nodes <= two_layers {
+        fanout.saturating_add(1)
+    } else {
+        num_nodes
+    }
+}
+
+#[cfg(test)]
 fn get_retransmit_peers<T>(
     fanout: usize,
     // Predicate fn which identifies this node in the shuffle.
@@ -468,22 +512,10 @@ fn get_retransmit_peers<T>(
     let Some(index) = nodes.by_ref().position(pred) else {
         // dedup_tvu_addrs might exclude a non-staked node from self.nodes due
         // to duplicate socket/IP addresses.
-        return (usize::MAX, Either::Right(std::iter::empty()));
+        return (usize::MAX, itertools::Either::Right(std::iter::empty()));
     };
-    // Node's index within its neighborhood.
-    let offset = index.saturating_sub(1) % fanout;
-    // First node in the neighborhood.
-    let anchor = index - offset;
-    let step = if index == 0 { 1 } else { fanout };
-    let peers = (anchor * fanout + offset + 1..)
-        .step_by(step)
-        .take(fanout)
-        .scan(index, move |state, k| -> Option<T> {
-            let peer = nodes.by_ref().nth(k - *state - 1)?;
-            *state = k;
-            Some(peer)
-        });
-    (index, Either::Left(peers))
+    let peers = get_retransmit_children(fanout, index, nodes);
+    (index, itertools::Either::Left(peers))
 }
 
 // Returns the parent node in the turbine broadcast tree.
@@ -675,10 +707,82 @@ mod tests {
         itertools::Itertools,
         rand::prelude::IndexedRandom as _,
         solana_hash::Hash as SolanaHash,
-        solana_ledger::shred::{ProcessShredsStats, Shredder},
+        solana_ledger::shred::{ProcessShredsStats, ShredType, Shredder},
         std::{assert_matches, collections::VecDeque, fmt::Debug, hash::Hash},
         test_case::test_case,
     };
+
+    #[test_case(200, 1_000, 201)]
+    #[test_case(200, 40_201, 201)]
+    #[test_case(200, 40_202, 40_202)]
+    #[test_case(10, 20, 11)]
+    #[test_case(3, 13, 4)]
+    #[test_case(3, 14, 14)]
+    fn test_get_search_limit(fanout: usize, num_nodes: usize, limit: usize) {
+        assert_eq!(get_search_limit(fanout, num_nodes), limit);
+    }
+
+    // get_retransmit_addrs draws the shuffle only as far as it needs to; the
+    // result has to match the full walk for every stake position of this node.
+    #[test_case(200, 1_000, ClusterType::Development)]
+    #[test_case(200, 1_000, ClusterType::MainnetBeta)]
+    #[test_case(10, 500, ClusterType::Development)]
+    #[test_case(3, 100, ClusterType::Development)]
+    fn test_get_retransmit_addrs_matches_full_walk(
+        fanout: usize,
+        num_nodes: usize,
+        cluster_type: ClusterType,
+    ) {
+        let mut rng = rand::rng();
+        let (nodes, mut stakes, cluster_info) = make_test_cluster(&mut rng, num_nodes, None);
+        let slot_leader = *nodes[1..].choose(&mut rng).unwrap().pubkey();
+        let self_pubkey = cluster_info.id();
+        let max_stake = stakes.values().copied().max().unwrap();
+        for self_stake in [Some(max_stake + 1), Some(max_stake / 2), Some(1), None] {
+            match self_stake {
+                Some(stake) => stakes.insert(self_pubkey, stake),
+                None => stakes.remove(&self_pubkey),
+            };
+            let cluster_nodes =
+                new_cluster_nodes::<RetransmitStage>(&cluster_info, cluster_type, &stakes);
+            for shred_index in 0..64 {
+                let shred = ShredId::new(/*slot:*/ 42, shred_index, ShredType::Data);
+                let mut weighted_shuffle = cluster_nodes.weighted_shuffle.clone();
+                if let Some(index) = cluster_nodes.index.get(&slot_leader) {
+                    weighted_shuffle.remove_index(*index);
+                }
+                let mut turbine_rng = turbine_rng(&slot_leader, &shred);
+                let (index, peers) = get_retransmit_peers(
+                    fanout,
+                    |k| cluster_nodes.nodes[k].pubkey() == &self_pubkey,
+                    weighted_shuffle.shuffle(&mut turbine_rng),
+                );
+                let protocol = get_broadcast_protocol(&shred);
+                let expected_peers: Vec<SocketAddr> = peers
+                    .filter_map(|k| cluster_nodes.nodes[k].contact_info()?.tvu(protocol))
+                    .filter(|addr| !addr.is_ipv6())
+                    .collect();
+                let expected_root_distance = if index == usize::MAX {
+                    // Not in the shuffle at all: reported like any node past
+                    // the search limit.
+                    let limit = get_search_limit(fanout, cluster_nodes.nodes.len());
+                    get_root_distance(limit, fanout)
+                } else {
+                    get_root_distance(index, fanout)
+                };
+                let (root_distance, addrs) = cluster_nodes
+                    .get_retransmit_addrs(
+                        &slot_leader,
+                        &shred,
+                        fanout,
+                        &SocketAddrSpace::Unspecified,
+                    )
+                    .unwrap();
+                assert_eq!(root_distance, expected_root_distance);
+                assert_eq!(addrs, expected_peers);
+            }
+        }
+    }
 
     /// Test that we provide a complete coverage
     /// of all the nodes with weighted shuffles
