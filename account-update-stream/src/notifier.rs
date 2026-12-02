@@ -317,11 +317,11 @@ mod tests {
             }
 
             fn read_published(&self, reader: &mut AccountStreamReader, data: &[u8]) -> Vec<u8> {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while Instant::now() < deadline {
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(5) {
                     notify(&self.notifier, data.to_vec());
-                    let window_end = Instant::now() + Duration::from_millis(20);
-                    while Instant::now() < window_end {
+                    let window_start = Instant::now();
+                    while window_start.elapsed() < Duration::from_millis(20) {
                         if let Some(ChunkOutcome::Account(account)) =
                             reader.poll().map(|received| received.outcome)
                         {
