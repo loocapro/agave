@@ -1,10 +1,22 @@
 use {
     agave_scheduler_bindings::{
-        CheckResponseRegion, ExecutionResponseRegion,
+        CheckResponseRegion, ExecutionResponseRegion, MAX_TRANSACTIONS_PER_MESSAGE,
         worker_message_types::{CheckResponse, ExecutionResponse},
     },
     rts_alloc::Allocator,
     std::ptr::NonNull,
+};
+
+/// Largest check batch whose [`CheckResponse`]s fit one arena allocation.
+// Derived from the response size and the allocation limit so the two cannot drift apart;
+// with rts-alloc 6 (8 KiB allocations) it equals `MAX_TRANSACTIONS_PER_MESSAGE`.
+pub const MAX_TRANSACTIONS_PER_CHECK_BATCH: usize = {
+    let fitting = rts_alloc::MAX_ALLOC_SIZE / core::mem::size_of::<CheckResponse>();
+    if fitting < MAX_TRANSACTIONS_PER_MESSAGE {
+        fitting
+    } else {
+        MAX_TRANSACTIONS_PER_MESSAGE
+    }
 };
 
 /// Prepare an [`ExecutionResponseRegion`] with [`ExecutionResponse`].
@@ -212,5 +224,45 @@ impl ExecutionResponsesPtr {
     /// - `Self` must be exclusively owned.
     pub unsafe fn free(self, allocator: &Allocator) {
         unsafe { allocator.free(self.ptr.cast()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {super::*, std::fs::OpenOptions};
+
+    fn check_response() -> CheckResponse {
+        // SAFETY: `CheckResponse` is `repr(C)` and made only of integers, so all-zero is valid.
+        unsafe { core::mem::zeroed() }
+    }
+
+    #[test]
+    fn test_check_response_region_fits_one_allocation_up_to_largest_size_class() {
+        let path = std::env::temp_dir().join(format!("responses-region-{}", std::process::id()));
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        // SAFETY: the file is freshly created and initialized exactly once.
+        let allocator =
+            unsafe { Allocator::create(&file, 64 * 1024 * 1024, 1, 2 * 1024 * 1024) }.unwrap();
+        let largest_fitting_batch =
+            rts_alloc::MAX_ALLOC_SIZE / core::mem::size_of::<CheckResponse>();
+
+        for num_responses in 1..=MAX_TRANSACTIONS_PER_MESSAGE {
+            let region = resolve_responses_from_iter(
+                &allocator,
+                core::iter::repeat_n(check_response(), num_responses),
+            );
+
+            assert_eq!(region.is_some(), num_responses <= largest_fitting_batch);
+            if let Some(region) = region {
+                // SAFETY: the region was allocated above and is not otherwise referenced.
+                unsafe { allocator.free_offset(region.transaction_responses_offset) };
+            }
+        }
     }
 }
