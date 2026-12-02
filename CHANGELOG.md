@@ -71,7 +71,8 @@ Release channels have their own copy of this changelog:
 * Changed the default account storage file format to SplitFile.
 * New `--account-update-stream` flag publishes committed account updates on the `accounts.update`
   event stream under `<LEDGER>/events`, alongside or instead of a Geyser plugin. The stream is
-  off until enabled with `AGAVE_EVENTS` or `agave-validator set-event-filter`.
+  off until enabled with `AGAVE_EVENTS` or `agave-validator set-event-filter`. The new
+  `agave-account-stream-reader` attaches to it and reports rates, ordering and latency.
 
 ### CLI
 

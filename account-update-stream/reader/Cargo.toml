@@ -1,0 +1,25 @@
+[package]
+name = "agave-account-stream-reader"
+description = "Reads the validator's account update event stream and reports rates, ordering and latency."
+publish = false
+version = { workspace = true }
+authors = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+license = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+
+[features]
+agave-unstable-api = []
+
+[dependencies]
+agave-account-update-stream = { workspace = true }
+agave-event-system = { workspace = true }
+clap = { workspace = true }
+ctrlc = { workspace = true }
+solana-pubkey = { workspace = true }
+solana-version = { workspace = true }
+
+[lints]
+workspace = true

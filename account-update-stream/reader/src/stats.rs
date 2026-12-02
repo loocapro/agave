@@ -1,0 +1,166 @@
+use {
+    agave_account_update_stream::{AccountUpdate, AssembledAccount, ChunkAssembler},
+    solana_pubkey::Pubkey,
+    std::{collections::HashMap, fmt, time::Duration},
+};
+
+#[derive(Debug, Default)]
+pub struct StreamStats {
+    assemblers: Vec<ChunkAssembler>,
+    latest_write_versions: HashMap<Pubkey, u64>,
+    window: Counts,
+    total: Counts,
+    window_latencies_ns: Vec<u64>,
+}
+
+impl StreamStats {
+    pub fn observe(&mut self, lane: usize, chunk: AccountUpdate, received_at_ns: u64) {
+        self.window.chunks = self.window.chunks.saturating_add(1);
+        match self.assembler(lane).push(chunk) {
+            Ok(Some(account)) => self.observe_account(&account, received_at_ns),
+            Ok(None) => {}
+            Err(_) => self.window.assembly_errors = self.window.assembly_errors.saturating_add(1),
+        }
+    }
+
+    pub fn observe_decode_error(&mut self) {
+        self.window.decode_errors = self.window.decode_errors.saturating_add(1);
+    }
+
+    pub fn observe_ring_rejections(&mut self, rejected_since_start: u64) {
+        self.window.ring_rejected = rejected_since_start.saturating_sub(self.total.ring_rejected);
+    }
+
+    pub fn close_window(&mut self, elapsed: Duration) -> WindowReport {
+        let latencies = Latencies::of(&mut self.window_latencies_ns);
+        self.window_latencies_ns.clear();
+        let window = std::mem::take(&mut self.window);
+        self.total.add(&window);
+        WindowReport {
+            counts: window,
+            elapsed,
+            latencies,
+        }
+    }
+
+    pub fn total(&self) -> &Counts {
+        &self.total
+    }
+
+    fn assembler(&mut self, lane: usize) -> &mut ChunkAssembler {
+        if self.assemblers.len() <= lane {
+            self.assemblers
+                .resize_with(lane.saturating_add(1), ChunkAssembler::default);
+        }
+        &mut self.assemblers[lane]
+    }
+
+    fn observe_account(&mut self, account: &AssembledAccount, received_at_ns: u64) {
+        let header = &account.header;
+        self.window.accounts = self.window.accounts.saturating_add(1);
+        self.window.bytes = self.window.bytes.saturating_add(account.data.len() as u64);
+        self.window_latencies_ns
+            .push(received_at_ns.saturating_sub(header.published_at_ns));
+
+        let latest = self
+            .latest_write_versions
+            .entry(header.pubkey)
+            .or_insert(header.write_version);
+        if header.write_version > *latest {
+            *latest = header.write_version;
+        } else if header.write_version < *latest {
+            self.window.out_of_order = self.window.out_of_order.saturating_add(1);
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Counts {
+    pub chunks: u64,
+    pub accounts: u64,
+    pub bytes: u64,
+    /// Accounts seen with a lower write version than one already seen for the same pubkey.
+    pub out_of_order: u64,
+    pub assembly_errors: u64,
+    pub decode_errors: u64,
+    pub ring_rejected: u64,
+}
+
+impl Counts {
+    fn add(&mut self, other: &Self) {
+        self.chunks = self.chunks.saturating_add(other.chunks);
+        self.accounts = self.accounts.saturating_add(other.accounts);
+        self.bytes = self.bytes.saturating_add(other.bytes);
+        self.out_of_order = self.out_of_order.saturating_add(other.out_of_order);
+        self.assembly_errors = self.assembly_errors.saturating_add(other.assembly_errors);
+        self.decode_errors = self.decode_errors.saturating_add(other.decode_errors);
+        self.ring_rejected = self.ring_rejected.saturating_add(other.ring_rejected);
+    }
+}
+
+impl fmt::Display for Counts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "chunks={} accounts={} bytes={} out_of_order={} assembly_errors={} decode_errors={} \
+             ring_rejected={}",
+            self.chunks,
+            self.accounts,
+            self.bytes,
+            self.out_of_order,
+            self.assembly_errors,
+            self.decode_errors,
+            self.ring_rejected,
+        )
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Latencies {
+    p50_ns: u64,
+    p99_ns: u64,
+    max_ns: u64,
+}
+
+impl Latencies {
+    fn of(samples_ns: &mut [u64]) -> Self {
+        samples_ns.sort_unstable();
+        let at = |per_mille: usize| {
+            let index = samples_ns.len().saturating_mul(per_mille) / 1000;
+            samples_ns.get(index).copied().unwrap_or_default()
+        };
+        Self {
+            p50_ns: at(500),
+            p99_ns: at(990),
+            max_ns: samples_ns.last().copied().unwrap_or_default(),
+        }
+    }
+}
+
+pub struct WindowReport {
+    counts: Counts,
+    elapsed: Duration,
+    latencies: Latencies,
+}
+
+impl fmt::Display for WindowReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let seconds = self.elapsed.as_secs_f64().max(f64::EPSILON);
+        let per_second = |count: u64| count as f64 / seconds;
+        write!(
+            f,
+            "chunks/s={:.0} accounts/s={:.0} MB/s={:.2} out_of_order={} assembly_errors={} \
+             decode_errors={} ring_rejected={} latency_us p50={:.1} p99={:.1} max={:.1}",
+            per_second(self.counts.chunks),
+            per_second(self.counts.accounts),
+            per_second(self.counts.bytes) / 1e6,
+            self.counts.out_of_order,
+            self.counts.assembly_errors,
+            self.counts.decode_errors,
+            self.counts.ring_rejected,
+            self.latencies.p50_ns as f64 / 1e3,
+            self.latencies.p99_ns as f64 / 1e3,
+            self.latencies.max_ns as f64 / 1e3,
+        )
+    }
+}

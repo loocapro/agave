@@ -3,6 +3,7 @@ members = [
     "account-decoder",
     "account-decoder-client-types",
     "account-update-stream",
+    "account-update-stream/reader",
     "accounts-db",
     "accounts-db/store-histogram",
     "banking-stage-ingress-types",
