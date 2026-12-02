@@ -44,7 +44,7 @@ stable-abi = [
 ]
 
 [dependencies]
-agave-account-update-stream = { workspace = true }
+agave-account-update-stream = { workspace = true, features = ["publisher"] }
 agave-banking-stage-ingress-types = { workspace = true }
 agave-bls-cert-verify = { workspace = true }
 agave-bls-sigverify = { workspace = true }

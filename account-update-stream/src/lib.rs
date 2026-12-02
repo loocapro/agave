@@ -11,7 +11,9 @@
 mod capture;
 mod chunks;
 mod event;
+#[cfg(feature = "publisher")]
 mod fan_out;
+#[cfg(feature = "publisher")]
 mod notifier;
 mod reader;
 
@@ -19,10 +21,11 @@ pub use {
     capture::{CAPTURE_MAGIC, CaptureReader, CaptureRecord, CaptureWriter},
     chunks::{AccountChunks, AssembledAccount, AssemblyError, CHUNK_CAPACITY, ChunkAssembler},
     event::{ACCOUNT_UPDATE_STREAM, AccountHeader, AccountUpdate, CELL_SIZE},
-    fan_out::FanOutNotifier,
-    notifier::AccountUpdateStreamNotifier,
     reader::{
         AccountStreamReader, ChunkOutcome, ConnectError, IdlePolicy, IdleStep, LaneAssemblers,
         Received,
     },
 };
+
+#[cfg(feature = "publisher")]
+pub use {fan_out::FanOutNotifier, notifier::AccountUpdateStreamNotifier};

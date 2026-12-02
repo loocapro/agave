@@ -5,6 +5,7 @@ use {
     },
     agave_event_system::{
         CreateStreamError, EventSystem, PublisherFactory, StreamConfig,
+        event_metadata::monotonic_timestamp_ns,
         publisher::{PublishError, Publisher},
     },
     log::warn,
@@ -26,6 +27,27 @@ use {
         thread,
     },
 };
+
+fn header_at_commit(
+    slot: Slot,
+    bank_id: BankId,
+    pubkey: &Pubkey,
+    account: &AccountSharedData,
+    txn: &Option<&SanitizedTransaction>,
+    write_version: u64,
+) -> AccountHeader {
+    AccountHeader {
+        published_at_ns: monotonic_timestamp_ns(),
+        slot,
+        bank_id: bank_id.into(),
+        write_version,
+        pubkey: *pubkey,
+        owner: *account.owner(),
+        lamports: account.lamports(),
+        executable: account.executable(),
+        txn_signature: txn.map(|txn| *txn.signature()),
+    }
+}
 
 const STREAM_CONFIG: StreamConfig = StreamConfig {
     // A 10 MiB account is ~2,700 chunks and must fit in one lane as a single batch.
@@ -123,7 +145,7 @@ impl AccountsUpdateNotifierInterface for AccountUpdateStreamNotifier {
         pubkey: &Pubkey,
         write_version: u64,
     ) {
-        let header = AccountHeader::at_commit(slot, bank_id, pubkey, account, txn, write_version);
+        let header = header_at_commit(slot, bank_id, pubkey, account, txn, write_version);
         if let Err(dropped) = self.publish(&header, account.data()) {
             self.drops.count(dropped);
         }

@@ -1,13 +1,8 @@
 use {
-    agave_event_system::{
-        Event, event, event_metadata::monotonic_timestamp_ns, stream_name::StreamName,
-    },
-    solana_account::{AccountSharedData, ReadableAccount},
-    solana_accounts_db::bank_id::BankId,
+    agave_event_system::{Event, event, stream_name::StreamName},
     solana_clock::Slot,
     solana_pubkey::Pubkey,
     solana_signature::Signature,
-    solana_transaction::sanitized::SanitizedTransaction,
     std::mem::size_of,
 };
 
@@ -50,29 +45,6 @@ pub struct AccountHeader {
     pub lamports: u64,
     pub executable: bool,
     pub txn_signature: Option<Signature>,
-}
-
-impl AccountHeader {
-    pub fn at_commit(
-        slot: Slot,
-        bank_id: BankId,
-        pubkey: &Pubkey,
-        account: &AccountSharedData,
-        txn: &Option<&SanitizedTransaction>,
-        write_version: u64,
-    ) -> Self {
-        Self {
-            published_at_ns: monotonic_timestamp_ns(),
-            slot,
-            bank_id: bank_id.into(),
-            write_version,
-            pubkey: *pubkey,
-            owner: *account.owner(),
-            lamports: account.lamports(),
-            executable: account.executable(),
-            txn_signature: txn.map(|txn| *txn.signature()),
-        }
-    }
 }
 
 impl AccountUpdate {
