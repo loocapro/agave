@@ -1,6 +1,6 @@
 use {
     crate::parallel_zstd::{self, ParallelZstdReader},
-    std::{fmt, str::FromStr},
+    std::{fmt, num::NonZeroUsize, str::FromStr},
     strum::Display,
 };
 
@@ -112,10 +112,26 @@ impl fmt::Display for ParseError {
 }
 
 /// Configuration when using zstd as the snapshot archive format
-#[derive(Debug, Default, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub struct ZstdConfig {
     /// The compression level to use when archiving with zstd
     pub compression_level: i32,
+    /// The number of threads compressing frames concurrently when archiving with zstd
+    pub compression_threads: NonZeroUsize,
+}
+
+impl ZstdConfig {
+    /// One level-1 thread compresses ~200 MB/s, so four move the archive bottleneck off the CPU.
+    pub const DEFAULT_COMPRESSION_THREADS: NonZeroUsize = NonZeroUsize::new(4).unwrap();
+}
+
+impl Default for ZstdConfig {
+    fn default() -> Self {
+        Self {
+            compression_level: 0,
+            compression_threads: Self::DEFAULT_COMPRESSION_THREADS,
+        }
+    }
 }
 
 #[cfg(test)]

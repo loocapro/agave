@@ -234,6 +234,7 @@ pub fn archive_snapshot(
                     archive_writer,
                     config.compression_level,
                     ZSTD_FRAME_SIZE,
+                    config.compression_threads,
                 )
                 .map_err(E::CreateEncoder)?;
                 do_archive_files(&mut encoder)?;
