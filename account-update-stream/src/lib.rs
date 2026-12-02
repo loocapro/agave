@@ -26,6 +26,5 @@ pub use {
         Received,
     },
 };
-
 #[cfg(feature = "publisher")]
 pub use {fan_out::FanOutNotifier, notifier::AccountUpdateStreamNotifier};
