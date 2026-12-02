@@ -79,11 +79,12 @@ impl ChunkAssembler {
             .as_ref()
             .map_or(0, |pending| pending.next_chunk);
         if chunk.chunk_index != expected {
-            self.pending = None;
-            return Err(AssemblyError::UnexpectedChunk {
+            let error = AssemblyError::UnexpectedChunk {
                 expected,
                 received: chunk.chunk_index,
-            });
+            };
+            self.pending = (chunk.chunk_index == 0).then(|| PendingAccount::start(chunk));
+            return Err(error);
         }
 
         let pending = match self.pending.take() {
@@ -231,6 +232,37 @@ mod tests {
                 expected: 0,
                 received: 1
             })
+        );
+    }
+
+    #[test]
+    fn assembler_restarts_on_a_first_chunk_while_another_account_is_pending() {
+        let mut chunks = AccountChunks::default();
+        let torn = chunks
+            .split(
+                &header_with_signature(None),
+                &account_data(2 * CHUNK_CAPACITY),
+            )
+            .to_vec();
+        let next = chunks
+            .split(
+                &header_with_signature(None),
+                &account_data(2 * CHUNK_CAPACITY),
+            )
+            .to_vec();
+        let mut assembler = ChunkAssembler::default();
+
+        assert_eq!(assembler.push(torn[0].clone()), Ok(None));
+        assert_eq!(
+            assembler.push(next[0].clone()),
+            Err(AssemblyError::UnexpectedChunk {
+                expected: 1,
+                received: 0
+            })
+        );
+        assert_eq!(
+            assembler.push(next[1].clone()).unwrap().unwrap().data,
+            account_data(2 * CHUNK_CAPACITY)
         );
     }
 
