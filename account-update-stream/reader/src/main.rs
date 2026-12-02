@@ -5,10 +5,8 @@
 mod stats;
 
 use {
-    agave_account_update_stream::{ACCOUNT_UPDATE_STREAM, AccountUpdate},
-    agave_event_system::{
-        event_metadata::monotonic_timestamp_ns,
-        subscriber::{StreamExplorer, Subscriber, Typed},
+    agave_account_update_stream::{
+        ACCOUNT_UPDATE_STREAM, AccountStreamReader, ConnectError, IdlePolicy,
     },
     clap::{App, Arg, crate_description, crate_name, value_t},
     stats::StreamStats,
@@ -24,9 +22,7 @@ use {
 };
 
 const REPORT_INTERVAL: Duration = Duration::from_secs(1);
-const POLL_TIMEOUT: Duration = Duration::from_millis(100);
-
-type AccountSubscriber = Subscriber<Typed<AccountUpdate>>;
+const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 fn main() {
     let matches = App::new(crate_name!())
@@ -47,7 +43,13 @@ fn main() {
                 .takes_value(true)
                 .help("Exit after N seconds of reading [default: until Ctrl-C]"),
         )
+        .arg(
+            Arg::with_name("no_retry")
+                .long("no-retry")
+                .help("Exit with an error when all subscriber slots are taken instead of retrying"),
+        )
         .get_matches();
+    let no_retry = matches.is_present("no_retry");
 
     if !cfg!(target_os = "linux") {
         eprintln!("event streams exist only on Linux");
@@ -68,67 +70,70 @@ fn main() {
         !stop.load(Ordering::Relaxed) && deadline.is_none_or(|deadline| Instant::now() < deadline)
     };
 
-    let Some(mut subscriber) = connect(&events_dir, keep_running) else {
-        return;
-    };
     let mut stats = StreamStats::default();
-    read(&mut subscriber, &mut stats, keep_running);
+    let Some(mut reader) = connect(&events_dir, no_retry, &mut stats, keep_running) else {
+        std::process::exit(if keep_running() { 1 } else { 0 });
+    };
+    read(&mut reader, &mut stats, keep_running);
     println!("total {}", stats.total());
 }
 
-fn connect(events_dir: &Path, keep_running: impl Fn() -> bool) -> Option<AccountSubscriber> {
-    let explorer = StreamExplorer::new(events_dir.to_path_buf());
+fn connect(
+    events_dir: &Path,
+    no_retry: bool,
+    stats: &mut StreamStats,
+    keep_running: impl Fn() -> bool,
+) -> Option<AccountStreamReader> {
     eprintln!(
         "waiting for {} under {}; enable it with AGAVE_EVENTS=accounts.update or `agave-validator \
          set-event-filter accounts.update`",
         ACCOUNT_UPDATE_STREAM.as_str(),
         events_dir.display()
     );
+    let mut slot_wait_retries = 0u64;
     while keep_running() {
-        let stream = explorer
-            .available_streams()
-            .find(|stream| *stream.stream_name() == ACCOUNT_UPDATE_STREAM);
-        if let Some(stream) = stream {
-            return Some(
-                stream
-                    .try_connect_typed::<AccountUpdate>()
-                    .expect("connect to the account update stream"),
-            );
+        match AccountStreamReader::connect(events_dir, IdlePolicy::default()) {
+            Ok(reader) => return Some(reader),
+            Err(ConnectError::NotPublished) => {}
+            Err(error) if no_retry => {
+                eprintln!("error: {error}");
+                return None;
+            }
+            Err(error @ ConnectError::SubscriberSlotsExhausted) => {
+                slot_wait_retries = u64::saturating_add(slot_wait_retries, 1);
+                stats.observe_slot_wait_retries(slot_wait_retries);
+                eprintln!("{error}; retrying in 1 s");
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
+                return None;
+            }
         }
-        thread::sleep(REPORT_INTERVAL);
+        thread::sleep(RETRY_INTERVAL);
     }
     None
 }
 
 fn read(
-    subscriber: &mut AccountSubscriber,
+    reader: &mut AccountStreamReader,
     stats: &mut StreamStats,
     keep_running: impl Fn() -> bool,
 ) {
     let mut window_start = Instant::now();
     while keep_running() {
-        if let Ok(message) = subscriber.recv_timeout(POLL_TIMEOUT) {
-            let received_at_ns = monotonic_timestamp_ns();
-            let lane = message.lane_metadata().lane();
-            match message.decode() {
-                Ok(chunk) => stats.observe(lane, chunk, received_at_ns),
-                Err(_) => stats.observe_decode_error(),
-            }
+        if let Some(received) = reader.poll() {
+            stats.observe(received);
         }
         if window_start.elapsed() >= REPORT_INTERVAL {
-            stats.observe_ring_rejections(rejected_since_start(subscriber));
-            println!("{}", stats.close_window(window_start.elapsed()));
-            window_start = Instant::now();
+            report(reader, stats, &mut window_start);
         }
     }
-    stats.observe_ring_rejections(rejected_since_start(subscriber));
-    println!("{}", stats.close_window(window_start.elapsed()));
+    report(reader, stats, &mut window_start);
 }
 
-fn rejected_since_start(subscriber: &AccountSubscriber) -> u64 {
-    subscriber
-        .lanes_metadata()
-        .iter()
-        .map(|lane| lane.rejected_items())
-        .fold(0, u64::saturating_add)
+fn report(reader: &AccountStreamReader, stats: &mut StreamStats, window_start: &mut Instant) {
+    stats.observe_ring_rejections(reader.rejected_items());
+    stats.observe_reconnects(reader.reconnects());
+    println!("{}", stats.close_window(window_start.elapsed()));
+    *window_start = Instant::now();
 }

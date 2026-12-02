@@ -1,12 +1,11 @@
 use {
-    agave_account_update_stream::{AccountUpdate, AssembledAccount, ChunkAssembler},
+    agave_account_update_stream::{AssembledAccount, ChunkOutcome, Received},
     solana_pubkey::Pubkey,
     std::{collections::HashMap, fmt, time::Duration},
 };
 
 #[derive(Debug, Default)]
 pub struct StreamStats {
-    assemblers: Vec<ChunkAssembler>,
     latest_write_versions: HashMap<Pubkey, u64>,
     window: Counts,
     total: Counts,
@@ -14,17 +13,29 @@ pub struct StreamStats {
 }
 
 impl StreamStats {
-    pub fn observe(&mut self, lane: usize, chunk: AccountUpdate, received_at_ns: u64) {
+    pub fn observe(&mut self, received: Received) {
         self.window.chunks = self.window.chunks.saturating_add(1);
-        match self.assembler(lane).push(chunk) {
-            Ok(Some(account)) => self.observe_account(&account, received_at_ns),
-            Ok(None) => {}
-            Err(_) => self.window.assembly_errors = self.window.assembly_errors.saturating_add(1),
+        match received.outcome {
+            ChunkOutcome::Account(account) => {
+                self.observe_account(&account, received.received_at_ns)
+            }
+            ChunkOutcome::Partial => {}
+            ChunkOutcome::AssemblyError(_) => {
+                self.window.assembly_errors = self.window.assembly_errors.saturating_add(1)
+            }
+            ChunkOutcome::DecodeError => {
+                self.window.decode_errors = self.window.decode_errors.saturating_add(1)
+            }
         }
     }
 
-    pub fn observe_decode_error(&mut self) {
-        self.window.decode_errors = self.window.decode_errors.saturating_add(1);
+    pub fn observe_reconnects(&mut self, reconnects_since_start: u64) {
+        self.window.reconnects = reconnects_since_start.saturating_sub(self.total.reconnects);
+    }
+
+    pub fn observe_slot_wait_retries(&mut self, retries_since_start: u64) {
+        self.window.slot_wait_retries =
+            retries_since_start.saturating_sub(self.total.slot_wait_retries);
     }
 
     pub fn observe_ring_rejections(&mut self, rejected_since_start: u64) {
@@ -45,14 +56,6 @@ impl StreamStats {
 
     pub fn total(&self) -> &Counts {
         &self.total
-    }
-
-    fn assembler(&mut self, lane: usize) -> &mut ChunkAssembler {
-        if self.assemblers.len() <= lane {
-            self.assemblers
-                .resize_with(lane.saturating_add(1), ChunkAssembler::default);
-        }
-        &mut self.assemblers[lane]
     }
 
     fn observe_account(&mut self, account: &AssembledAccount, received_at_ns: u64) {
@@ -84,6 +87,8 @@ pub struct Counts {
     pub assembly_errors: u64,
     pub decode_errors: u64,
     pub ring_rejected: u64,
+    pub reconnects: u64,
+    pub slot_wait_retries: u64,
 }
 
 impl Counts {
@@ -95,6 +100,10 @@ impl Counts {
         self.assembly_errors = self.assembly_errors.saturating_add(other.assembly_errors);
         self.decode_errors = self.decode_errors.saturating_add(other.decode_errors);
         self.ring_rejected = self.ring_rejected.saturating_add(other.ring_rejected);
+        self.reconnects = self.reconnects.saturating_add(other.reconnects);
+        self.slot_wait_retries = self
+            .slot_wait_retries
+            .saturating_add(other.slot_wait_retries);
     }
 }
 
@@ -103,7 +112,7 @@ impl fmt::Display for Counts {
         write!(
             f,
             "chunks={} accounts={} bytes={} out_of_order={} assembly_errors={} decode_errors={} \
-             ring_rejected={}",
+             ring_rejected={} reconnects={} slot_wait_retries={}",
             self.chunks,
             self.accounts,
             self.bytes,
@@ -111,6 +120,8 @@ impl fmt::Display for Counts {
             self.assembly_errors,
             self.decode_errors,
             self.ring_rejected,
+            self.reconnects,
+            self.slot_wait_retries,
         )
     }
 }
@@ -150,7 +161,8 @@ impl fmt::Display for WindowReport {
         write!(
             f,
             "chunks/s={:.0} accounts/s={:.0} MB/s={:.2} out_of_order={} assembly_errors={} \
-             decode_errors={} ring_rejected={} latency_us p50={:.1} p99={:.1} max={:.1}",
+             decode_errors={} ring_rejected={} reconnects={} slot_wait_retries={} latency_us \
+             p50={:.1} p99={:.1} max={:.1}",
             per_second(self.counts.chunks),
             per_second(self.counts.accounts),
             per_second(self.counts.bytes) / 1e6,
@@ -158,6 +170,8 @@ impl fmt::Display for WindowReport {
             self.counts.assembly_errors,
             self.counts.decode_errors,
             self.counts.ring_rejected,
+            self.counts.reconnects,
+            self.counts.slot_wait_retries,
             self.latencies.p50_ns as f64 / 1e3,
             self.latencies.p99_ns as f64 / 1e3,
             self.latencies.max_ns as f64 / 1e3,

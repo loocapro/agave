@@ -275,18 +275,21 @@ mod tests {
     mod linux {
         use {
             super::*,
-            crate::chunks::{CHUNK_CAPACITY, ChunkAssembler},
+            crate::{
+                chunks::{CHUNK_CAPACITY, ChunkAssembler},
+                reader::{AccountStreamReader, ChunkOutcome, ConnectError, IdlePolicy},
+            },
             agave_event_system::{
                 stream_policy::StreamPolicy,
                 subscriber::{StreamExplorer, Subscriber, Typed},
             },
-            std::time::Duration,
+            std::time::{Duration, Instant},
             tempfile::TempDir,
         };
 
         struct Fixture {
             directory: TempDir,
-            _event_system: EventSystem,
+            event_system: EventSystem,
             notifier: AccountUpdateStreamNotifier,
         }
 
@@ -299,9 +302,34 @@ mod tests {
                 notifier.attach(&event_system).unwrap();
                 Self {
                     directory,
-                    _event_system: event_system,
+                    event_system,
                     notifier,
                 }
+            }
+
+            fn events_dir(&self) -> std::path::PathBuf {
+                self.directory.path().join("events")
+            }
+
+            fn set_policy(&self, policy: &str) {
+                self.event_system
+                    .set_stream_policy(policy.parse::<StreamPolicy>().unwrap());
+            }
+
+            fn read_published(&self, reader: &mut AccountStreamReader, data: &[u8]) -> Vec<u8> {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < deadline {
+                    notify(&self.notifier, data.to_vec());
+                    let window_end = Instant::now() + Duration::from_millis(20);
+                    while Instant::now() < window_end {
+                        if let Some(ChunkOutcome::Account(account)) =
+                            reader.poll().map(|received| received.outcome)
+                        {
+                            return account.data;
+                        }
+                    }
+                }
+                panic!("the reader received no account within 5 s");
             }
 
             fn subscribe(&self) -> Subscriber<Typed<AccountUpdate>> {
@@ -337,6 +365,47 @@ mod tests {
 
             assert_eq!(receive_account(&mut subscriber), b"small");
             assert_eq!(receive_account(&mut subscriber), large);
+        }
+
+        #[test]
+        fn reader_delivers_chunked_accounts() {
+            let fixture = Fixture::enabled();
+            let mut reader =
+                AccountStreamReader::connect(fixture.events_dir(), IdlePolicy::default()).unwrap();
+
+            let large = vec![3; 2 * CHUNK_CAPACITY + 1];
+            assert_eq!(fixture.read_published(&mut reader, &large), large);
+            assert_eq!(reader.reconnects(), 0);
+        }
+
+        #[test]
+        fn reader_reconnects_after_the_queue_is_recreated() {
+            let fixture = Fixture::enabled();
+            let mut reader =
+                AccountStreamReader::connect(fixture.events_dir(), IdlePolicy::busy_poll())
+                    .unwrap();
+            assert_eq!(fixture.read_published(&mut reader, b"before"), b"before");
+
+            fixture.set_policy("accounts.=off");
+            fixture.set_policy("accounts.=on");
+
+            assert_eq!(fixture.read_published(&mut reader, b"after"), b"after");
+            assert_eq!(reader.reconnects(), 1);
+        }
+
+        #[test]
+        fn third_reader_gets_a_typed_slot_error_until_one_exits() {
+            let fixture = Fixture::enabled();
+            let first =
+                AccountStreamReader::connect(fixture.events_dir(), IdlePolicy::default()).unwrap();
+            let _second =
+                AccountStreamReader::connect(fixture.events_dir(), IdlePolicy::default()).unwrap();
+
+            let third = AccountStreamReader::connect(fixture.events_dir(), IdlePolicy::default());
+            assert!(matches!(third, Err(ConnectError::SubscriberSlotsExhausted)));
+
+            drop(first);
+            AccountStreamReader::connect(fixture.events_dir(), IdlePolicy::default()).unwrap();
         }
 
         #[test]

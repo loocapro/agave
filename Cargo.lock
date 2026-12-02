@@ -65,7 +65,6 @@ name = "agave-account-stream-reader"
 version = "5.0.0-alpha.1"
 dependencies = [
  "agave-account-update-stream",
- "agave-event-system",
  "clap 2.33.3",
  "ctrlc",
  "solana-pubkey 4.4.0",
