@@ -217,7 +217,7 @@ pub(crate) mod external {
             },
         },
         agave_scheduling_utils::{
-            responses_region::resolve_responses_from_iter,
+            responses_region::{MAX_TRANSACTIONS_PER_CHECK_BATCH, resolve_responses_from_iter},
             transaction_ptr::{TransactionPtr, TransactionPtrBatch},
         },
         agave_transaction_view::{
@@ -262,8 +262,6 @@ pub(crate) mod external {
     pub(crate) enum ExternalCheckWorkerError {
         #[error("Sender disconnected")]
         SenderDisconnected,
-        #[error("Allocation failed")]
-        AllocationFailure,
     }
 
     pub(crate) enum IterationResult {
@@ -397,17 +395,31 @@ pub(crate) mod external {
 
             Self::check_status_cache(&status_transactions, &mut responses, &working_bank);
 
-            let responses = resolve_responses_from_iter(&self.allocator, responses.into_iter())
-                .ok_or(ExternalCheckWorkerError::AllocationFailure)?;
+            let Some(responses_region) =
+                resolve_responses_from_iter(&self.allocator, responses.iter().copied())
+            else {
+                self.free_resolved_pubkeys(&responses);
+                return self.return_unprocessed_message(message, processed_codes::INVALID);
+            };
             self.sender
                 .try_write(CheckWorkerToPackMessage {
                     batch: message.batch,
                     processed_code: processed_codes::PROCESSED,
-                    responses,
+                    responses: responses_region,
                 })
                 .map_err(|_| ExternalCheckWorkerError::SenderDisconnected)?;
 
             Ok(())
+        }
+
+        fn free_resolved_pubkeys(&self, responses: &[CheckResponse]) {
+            for response in responses
+                .iter()
+                .filter(|response| response.resolved_pubkeys.num_pubkeys != 0)
+            {
+                // SAFETY: `export_resolved_pubkeys` allocated this region and it was never sent.
+                unsafe { self.allocator.free_offset(response.resolved_pubkeys.offset) };
+            }
         }
 
         fn check_transaction(
@@ -432,18 +444,21 @@ pub(crate) mod external {
                     let Ok((addresses, deactivation_slot)) =
                         root_bank.load_addresses_for_view(&transaction)
                     else {
-                        response.resolve_flags |= resolve_flags::FAILED;
-                        if flags & check_message_flags::CALCULATE_SCHEDULING_DETAILS != 0 {
-                            response.scheduling_details_flags |= scheduling_details_flags::FAILED;
-                        }
+                        Self::mark_resolution_failed(response, flags);
                         return Ok(None);
                     };
-                    self.export_resolved_pubkeys(
-                        addresses.as_ref().unwrap_or(&LoadedAddresses::default()),
-                        deactivation_slot,
-                        response,
-                        root_bank.slot(),
-                    )?;
+                    if self
+                        .export_resolved_pubkeys(
+                            addresses.as_ref().unwrap_or(&LoadedAddresses::default()),
+                            deactivation_slot,
+                            response,
+                            root_bank.slot(),
+                        )
+                        .is_none()
+                    {
+                        Self::mark_resolution_failed(response, flags);
+                        return Ok(None);
+                    }
                     Some((addresses, deactivation_slot))
                 } else {
                     None
@@ -477,38 +492,44 @@ pub(crate) mod external {
             Ok(Some(transaction))
         }
 
+        fn mark_resolution_failed(response: &mut CheckResponse, flags: u16) {
+            response.resolve_flags |= resolve_flags::FAILED;
+            if flags & check_message_flags::CALCULATE_SCHEDULING_DETAILS != 0 {
+                response.scheduling_details_flags |= scheduling_details_flags::FAILED;
+            }
+        }
+
         fn export_resolved_pubkeys(
             &self,
             addresses: &LoadedAddresses,
             alt_invalidation_slot: Slot,
             response: &mut CheckResponse,
             resolution_slot: Slot,
-        ) -> Result<(), ExternalCheckWorkerError> {
-            if addresses.is_empty() {
-                response.min_alt_deactivation_slot = Slot::MAX;
-            } else {
-                let num_pubkeys = addresses.len();
-                let allocation = self
-                    .allocator
-                    .allocate((num_pubkeys * core::mem::size_of::<Pubkey>()) as u32)
-                    .ok_or(ExternalCheckWorkerError::AllocationFailure)?;
-                // SAFETY: the fresh allocation is sized for all loaded addresses
-                // and does not overlap with their source vectors.
-                unsafe {
-                    Self::copy_loaded_addresses(
-                        addresses.writable.iter().chain(addresses.readonly.iter()),
-                        allocation.cast(),
-                    );
-                }
-                response.resolved_pubkeys = SharablePubkeys {
-                    // SAFETY: allocation belongs to this allocator.
-                    offset: unsafe { self.allocator.offset(allocation) },
-                    num_pubkeys: num_pubkeys as u32,
-                };
-                response.min_alt_deactivation_slot = alt_invalidation_slot;
-            }
+        ) -> Option<()> {
             response.resolution_slot = resolution_slot;
-            Ok(())
+            response.min_alt_deactivation_slot = Slot::MAX;
+            if addresses.is_empty() {
+                return Some(());
+            }
+            let num_pubkeys = addresses.len();
+            let allocation = self
+                .allocator
+                .allocate((num_pubkeys * core::mem::size_of::<Pubkey>()) as u32)?;
+            // SAFETY: the fresh allocation is sized for all loaded addresses
+            // and does not overlap with their source vectors.
+            unsafe {
+                Self::copy_loaded_addresses(
+                    addresses.writable.iter().chain(addresses.readonly.iter()),
+                    allocation.cast(),
+                );
+            }
+            response.resolved_pubkeys = SharablePubkeys {
+                // SAFETY: allocation belongs to this allocator.
+                offset: unsafe { self.allocator.offset(allocation) },
+                num_pubkeys: num_pubkeys as u32,
+            };
+            response.min_alt_deactivation_slot = alt_invalidation_slot;
+            Some(())
         }
 
         fn return_unprocessed_message(
@@ -589,7 +610,7 @@ pub(crate) mod external {
 
         fn validate_message(message: &PackToCheckWorkerMessage) -> bool {
             message.batch.num_transactions > 0
-                && usize::from(message.batch.num_transactions) <= MAX_TRANSACTIONS_PER_MESSAGE
+                && usize::from(message.batch.num_transactions) <= MAX_TRANSACTIONS_PER_CHECK_BATCH
                 && Self::validate_message_flags(message.flags)
         }
 
@@ -729,6 +750,7 @@ pub(crate) mod external {
             },
             solana_compute_budget_interface::ComputeBudgetInstruction,
             solana_hash::Hash,
+            solana_instruction::{AccountMeta, Instruction},
             solana_keypair::Keypair,
             solana_leader_schedule::SlotLeader,
             solana_ledger::genesis_utils::GenesisConfigInfo,
@@ -927,6 +949,146 @@ pub(crate) mod external {
                 recent_blockhash,
             ))
             .unwrap()
+        }
+
+        fn store_lookup_table(bank: &Bank, addresses: &[Pubkey]) -> Pubkey {
+            let table_key = Pubkey::new_unique();
+            let table_data = AddressLookupTable {
+                meta: LookupTableMeta::default(),
+                addresses: addresses.to_vec().into(),
+            }
+            .serialize_for_tests()
+            .unwrap();
+            let mut table_account =
+                AccountSharedData::new_with_data(1, vec![0; table_data.len()], &program::id());
+            table_account.set_data_from_slice(&table_data);
+            bank.store_account(&table_key, &table_account);
+            table_key
+        }
+
+        fn lookup_table_check_batch(
+            test_frame: &CheckWorkerTestFrame,
+            addresses: &[Pubkey],
+            num_transactions: usize,
+        ) -> SharedBatch {
+            let table_key = store_lookup_table(&test_frame.bank, addresses);
+            let fee_payer = Keypair::new();
+            let instruction = Instruction::new_with_bytes(
+                Pubkey::new_unique(),
+                &[],
+                addresses
+                    .iter()
+                    .map(|address| AccountMeta::new_readonly(*address, false))
+                    .collect(),
+            );
+            let message = v0::Message::try_compile(
+                &fee_payer.pubkey(),
+                &[instruction],
+                &[AddressLookupTableAccount {
+                    key: table_key,
+                    addresses: addresses.to_vec(),
+                }],
+                test_frame.bank.confirmed_last_blockhash(),
+            )
+            .unwrap();
+            let transaction =
+                VersionedTransaction::try_new(VersionedMessage::V0(message), &[&fee_payer])
+                    .unwrap();
+            let serialized = wincode::serialize(&transaction).unwrap();
+            test_frame.allocate_batch(&vec![serialized; num_transactions])
+        }
+
+        fn lookup_table_check_message(batch: &SharedBatch, flags: u16) -> PackToCheckWorkerMessage {
+            PackToCheckWorkerMessage {
+                flags: check_message_flags::LOAD_ADDRESS_LOOKUP_TABLES | flags,
+                batch: batch.region,
+            }
+        }
+
+        fn assert_returned_unprocessed(test_frame: &CheckWorkerTestFrame) {
+            let response = test_frame.recv_response();
+            assert_eq!(response.processed_code, processed_codes::INVALID);
+            assert_eq!(response.responses.num_transaction_responses, 0);
+            assert_eq!(response.responses.transaction_responses_offset, 0);
+            assert_eq!(
+                test_frame.worker.allocator.outstanding_allocation_bytes(),
+                0
+            );
+            assert!(test_frame.check_worker_to_pack.try_read().is_none());
+        }
+
+        #[test_case(MAX_TRANSACTIONS_PER_CHECK_BATCH; "largest_accepted_batch")]
+        #[test_case(MAX_TRANSACTIONS_PER_CHECK_BATCH + 1; "smallest_rejected_batch")]
+        #[test_case(MAX_TRANSACTIONS_PER_MESSAGE; "max_transactions_per_message")]
+        fn test_check_batch_size_limit(num_transactions: usize) {
+            let mut test_frame = setup_check_worker_test_frame();
+            let batch =
+                lookup_table_check_batch(&test_frame, &[Pubkey::new_unique()], num_transactions);
+            test_frame.send_message(lookup_table_check_message(
+                &batch,
+                check_message_flags::STATUS_CACHE_CHECKS,
+            ));
+
+            test_frame.iterate().unwrap();
+
+            if num_transactions <= MAX_TRANSACTIONS_PER_CHECK_BATCH {
+                let response = test_frame.recv_response();
+                assert_eq!(response.processed_code, processed_codes::PROCESSED);
+                let responses = test_frame.check_responses(&response.responses);
+                assert_eq!(responses.len(), num_transactions);
+            } else {
+                assert_returned_unprocessed(&test_frame);
+            }
+            test_frame.free_batch(batch);
+        }
+
+        #[test]
+        fn test_failed_resolved_pubkeys_allocation_fails_resolution() {
+            let mut test_frame = setup_check_worker_test_frame();
+            let num_addresses = rts_alloc::MAX_ALLOC_SIZE / core::mem::size_of::<Pubkey>() + 1;
+            let addresses: Vec<_> = (0..num_addresses).map(|_| Pubkey::new_unique()).collect();
+            let batch = lookup_table_check_batch(&test_frame, &addresses, 1);
+            test_frame.send_message(lookup_table_check_message(
+                &batch,
+                check_message_flags::CALCULATE_SCHEDULING_DETAILS,
+            ));
+
+            test_frame.iterate().unwrap();
+
+            let response = test_frame.recv_response();
+            let responses = test_frame.check_responses(&response.responses);
+            test_frame.free_batch(batch);
+            assert_eq!(responses.len(), 1);
+            assert_eq!(
+                responses[0].resolve_flags,
+                resolve_flags::REQUESTED | resolve_flags::PERFORMED | resolve_flags::FAILED
+            );
+            assert_eq!(
+                responses[0].scheduling_details_flags,
+                scheduling_details_flags::REQUESTED
+                    | scheduling_details_flags::PERFORMED
+                    | scheduling_details_flags::FAILED
+            );
+            assert_eq!(responses[0].resolved_pubkeys.num_pubkeys, 0);
+        }
+
+        #[test]
+        fn test_failed_response_allocation_returns_batch_unprocessed() {
+            let mut test_frame = setup_check_worker_test_frame();
+            let batch = lookup_table_check_batch(
+                &test_frame,
+                &[Pubkey::new_unique()],
+                MAX_TRANSACTIONS_PER_MESSAGE,
+            );
+            let message =
+                lookup_table_check_message(&batch, check_message_flags::STATUS_CACHE_CHECKS);
+
+            test_frame.worker.check_batch(&message).unwrap();
+
+            assert_returned_unprocessed(&test_frame);
+            test_frame.send_message(message);
+            test_frame.iterate().unwrap();
+            test_frame.free_batch(batch);
         }
 
         #[test]
