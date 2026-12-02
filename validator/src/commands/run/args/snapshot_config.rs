@@ -118,6 +118,8 @@ pub(crate) fn new_config(
             .ok_or_else(|| format!("Archive format not recognized: {archive_format_str}"))?;
         if let ArchiveFormat::TarZstd { config } = &mut archive_format {
             config.compression_level = value_t!(matches, "snapshot_zstd_compression_level", i32)?;
+            config.compression_threads =
+                value_t!(matches, "snapshot_zstd_compression_threads", NonZeroUsize)?;
         }
         archive_format
     };
@@ -278,6 +280,19 @@ pub(crate) fn args(default_args: &DefaultArgs) -> Vec<Arg<'_, '_>> {
                 "The compression level to use when archiving with zstd. Higher compression levels \
                  generally produce higher compression ratio at the expense of speed and memory. \
                  See the zstd manpage for more information.",
+            ),
+        Arg::with_name("snapshot_zstd_compression_threads")
+            .long("snapshot-zstd-compression-threads")
+            .default_value(&default_args.snapshot_zstd_compression_threads)
+            .value_name("NUM_THREADS")
+            .takes_value(true)
+            .validator(is_parsable::<NonZeroUsize>)
+            .help("The number of threads compressing snapshot archive frames with zstd")
+            .long_help(
+                "The number of threads compressing snapshot archive frames with zstd. Frames are \
+                 compressed concurrently and written in order, so the archive is identical for \
+                 any thread count. Each thread holds up to two 32 MiB frames in memory. Use 1 to \
+                 compress on the snapshot packager thread.",
             ),
     ]
 }

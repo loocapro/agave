@@ -1,7 +1,7 @@
 use {
     crate::{commands, commands::run::args::pub_sub_config},
     agave_snapshots::{
-        DEFAULT_ARCHIVE_COMPRESSION, SnapshotVersion,
+        DEFAULT_ARCHIVE_COMPRESSION, SnapshotVersion, ZstdConfig,
         snapshot_config::{
             DEFAULT_FULL_SNAPSHOT_ARCHIVE_INTERVAL_SLOTS,
             DEFAULT_INCREMENTAL_SNAPSHOT_ARCHIVE_INTERVAL_SLOTS,
@@ -275,6 +275,7 @@ pub struct DefaultArgs {
     pub snapshot_version: SnapshotVersion,
     pub snapshot_archive_format: String,
     pub snapshot_zstd_compression_level: String,
+    pub snapshot_zstd_compression_threads: String,
 
     pub accounts_shrink_optimize_total_space: String,
     pub accounts_shrink_ratio: String,
@@ -321,6 +322,9 @@ impl DefaultArgs {
             max_snapshot_download_abort: MAX_SNAPSHOT_DOWNLOAD_ABORT.to_string(),
             snapshot_archive_format: DEFAULT_ARCHIVE_COMPRESSION.to_string(),
             snapshot_zstd_compression_level: "1".to_string(), // level 1 is optimized for speed
+            snapshot_zstd_compression_threads: ZstdConfig::DEFAULT_COMPRESSION_THREADS
+                .get()
+                .to_string(),
             contact_debug_interval: "120000".to_string(),
             snapshot_version: SnapshotVersion::default(),
             accounts_shrink_optimize_total_space: DEFAULT_ACCOUNTS_SHRINK_OPTIMIZE_TOTAL_SPACE
