@@ -4,8 +4,9 @@ use qualifier_attr::qualifiers;
 use std::collections::HashSet;
 use {
     crate::{
-        bls_sigverifier::BAN_TIMEOUT, sig_verified_messages::VoteAggregate,
-        stats::VoteVerificationStats, verified_batch::VerifiedBatch,
+        bls_sigverifier::BAN_TIMEOUT, payload_hash_cache::PayloadHashCache,
+        sig_verified_messages::VoteAggregate, stats::VoteVerificationStats,
+        verified_batch::VerifiedBatch,
     },
     agave_votor_messages::{
         consensus_message::VoteMessage, stake::NonZeroStake,
@@ -21,14 +22,16 @@ use {
         },
     },
     solana_bls_signatures::{
-        BlsError, HashedMessage, PreparedHashedMessage, PubkeyProjective, SignatureProjective,
-        VerifySignature,
+        BlsError, PreparedHashedMessage, PubkeyProjective, SignatureProjective, VerifySignature,
         pubkey::{PopVerified, PubkeyAffine},
         signature::SignatureAffine,
     },
     solana_measure::{measure::Measure, measure_us},
     solana_pubkey::Pubkey,
+    std::sync::Arc,
 };
+
+pub(crate) type FreshMessage = (VotePayloadToSign, Arc<PreparedHashedMessage>);
 
 /// A batch of votes to verify.
 ///
@@ -37,6 +40,7 @@ pub(crate) struct UnverifiedBatch {
     vote_payload_to_sign: VotePayloadToSign,
     batch: Vec<UnverifiedVotePayload>,
     sender_vote_account_pubkeys: Vec<Pubkey>,
+    prepared_message: Option<Arc<PreparedHashedMessage>>,
 }
 
 impl UnverifiedBatch {
@@ -49,7 +53,12 @@ impl UnverifiedBatch {
             vote_payload_to_sign,
             batch: vec![payload],
             sender_vote_account_pubkeys: vec![sender_vote_account_pubkey],
+            prepared_message: None,
         }
+    }
+
+    pub(crate) fn attach_cached_message(&mut self, cache: &PayloadHashCache) {
+        self.prepared_message = cache.get(&self.vote_payload_to_sign);
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -71,16 +80,22 @@ impl UnverifiedBatch {
         max_validators: usize,
         ban_sender: &BanSender,
         thread_pool: &ThreadPool,
-    ) -> (Option<VerifiedBatch>, VoteVerificationStats) {
+    ) -> (
+        Option<VerifiedBatch>,
+        Option<FreshMessage>,
+        VoteVerificationStats,
+    ) {
         let mut stats = VoteVerificationStats::default();
 
         // no need to do optimistic verification when batch size == 1.
         if let [unverified_vote] = self.batch.as_slice() {
             let ((verification_result, sender_identity_pubkey), time_us) = measure_us!({
                 let serialized_vote = wincode::serialize(&self.vote_payload_to_sign).unwrap();
+                let message = (self.prepared_message.as_deref())
+                    .map_or_else(|| Either::Left(serialized_vote.as_slice()), Either::Right);
                 let sender_identity_pubkey = unverified_vote.sender_identity_pubkey;
                 (
-                    unverified_vote.verify(max_validators, Either::Left(&serialized_vote)),
+                    unverified_vote.verify(max_validators, message),
                     sender_identity_pubkey,
                 )
             });
@@ -95,19 +110,22 @@ impl UnverifiedBatch {
                             vec![vote_aggregate],
                             pubkeys,
                         )),
+                        None,
                         stats,
                     )
                 }
                 Err(error) => {
                     ban_invalid_vote_sender(ban_sender, &mut stats, sender_identity_pubkey, error);
-                    (None, stats)
+                    (None, None, stats)
                 }
             };
         }
 
         // Try optimistic verification - fast to verify, but cannot identify invalid votes
-        let res = verify_votes_optimistic(
+        let was_cached = self.prepared_message.is_some();
+        let (prepared_message, res) = verify_votes_optimistic(
             &self.vote_payload_to_sign,
+            self.prepared_message.take(),
             &self.batch,
             &mut stats,
             thread_pool,
@@ -115,7 +133,7 @@ impl UnverifiedBatch {
 
         let sender_vote_account_pubkeys = std::mem::take(&mut self.sender_vote_account_pubkeys);
         match res {
-            Ok(signature) => {
+            Some(signature) => {
                 stats.optimistic_verification_succeeded += 1;
                 stats.optimistic_batch.add_sample(self.batch.len() as u64);
                 let vote_aggregate = VoteAggregate::new_from_verified_votes(
@@ -124,16 +142,20 @@ impl UnverifiedBatch {
                     self.batch.iter().map(|v| (v.rank, v.stake)),
                     signature,
                 );
+                // Only payloads with a valid signature are cached, so invalid votes cannot fill the cache.
+                let fresh_message =
+                    (!was_cached).then_some((self.vote_payload_to_sign, prepared_message));
                 (
                     Some(VerifiedBatch::new(
                         Vote::from(self.vote_payload_to_sign),
                         vec![vote_aggregate],
                         sender_vote_account_pubkeys,
                     )),
+                    fresh_message,
                     stats,
                 )
             }
-            Err(hashed_msg) => {
+            None => {
                 // Fallback to individual verification
                 stats.optimistic_verification_failed += 1;
                 let ((verified_batch, invalid_remote_pubkeys), time_us) =
@@ -142,7 +164,7 @@ impl UnverifiedBatch {
                         max_validators,
                         &self.batch,
                         sender_vote_account_pubkeys,
-                        &hashed_msg,
+                        &prepared_message,
                         thread_pool
                     ));
                 if let Some(b) = &verified_batch {
@@ -152,7 +174,9 @@ impl UnverifiedBatch {
                     ban_invalid_vote_sender(ban_sender, &mut stats, sender_identity_pubkey, error);
                 }
                 stats.fn_verify_individual_votes_stats.add_sample(time_us);
-                (verified_batch, stats)
+                let fresh_message = (!was_cached && verified_batch.is_some())
+                    .then_some((self.vote_payload_to_sign, prepared_message));
+                (verified_batch, fresh_message, stats)
             }
         }
     }
@@ -184,16 +208,13 @@ fn ban_invalid_vote_sender(
 /// Returns the optimistic verification outcome together with the distinct vote
 /// messages and their prepared payloads, which can be reused by the fallback
 /// path.
-// Return the prepared message on failure so fallback verification can reuse it
-// without another hash-to-curve operation. Boxing it would add an allocation to
-// this latency-sensitive path.
-#[allow(clippy::result_large_err)]
 fn verify_votes_optimistic(
     vote_payload_to_sign: &VotePayloadToSign,
+    cached_message: Option<Arc<PreparedHashedMessage>>,
     unverified_votes: &[UnverifiedVotePayload],
     stats: &mut VoteVerificationStats,
     thread_pool: &ThreadPool,
-) -> Result<SignatureProjective, HashedMessage> {
+) -> (Arc<PreparedHashedMessage>, Option<SignatureProjective>) {
     #[cfg(debug_assertions)]
     {
         let deduped = unverified_votes
@@ -214,34 +235,41 @@ fn verify_votes_optimistic(
     //
     // By verifying the aggregated signature against the aggregated public keys,
     // the number of pairings required is reduced to (1 + number of distinct messages).
-    let (signature_result, (pubkey_result, hashed_msg)) = thread_pool.join(
+    let (signature_result, (pubkey_result, prepared_message)) = thread_pool.join(
         || aggregate_signatures(unverified_votes),
         || {
             thread_pool.join(
                 || aggregate_pubkeys_by_payload(unverified_votes),
-                || vote_payload_to_sign.to_hashed_msg(),
+                || {
+                    cached_message.unwrap_or_else(|| {
+                        Arc::new(PreparedHashedMessage::from_hashed_message(
+                            &vote_payload_to_sign.to_hashed_msg(),
+                        ))
+                    })
+                },
             )
         },
     );
 
     let Ok(aggregate_signature) = signature_result else {
-        return Err(hashed_msg);
+        return (prepared_message, None);
     };
 
     let Ok(aggregate_pubkey) = pubkey_result else {
-        return Err(hashed_msg);
+        return (prepared_message, None);
     };
 
-    let verified = aggregate_pubkey.verify_signature_pre_hashed(&aggregate_signature, &hashed_msg);
+    let verified =
+        aggregate_pubkey.verify_signature_prepared(&aggregate_signature, &prepared_message);
 
     measure.stop();
     stats
         .fn_verify_votes_optimistic_stats
         .add_sample(measure.as_us());
-    match verified {
-        Ok(()) => Ok(aggregate_signature),
-        Err(_) => Err(hashed_msg),
-    }
+    (
+        prepared_message,
+        verified.is_ok().then_some(aggregate_signature),
+    )
 }
 
 #[cfg_attr(feature = "dev-context-only-utils", qualifiers(pub))]
@@ -279,10 +307,9 @@ fn verify_individual_votes(
     max_validators: usize,
     unverified_votes: &[UnverifiedVotePayload],
     sender_vote_account_pubkeys: Vec<Pubkey>,
-    hashed_msg: &HashedMessage,
+    prepared_msg: &PreparedHashedMessage,
     thread_pool: &ThreadPool,
 ) -> (Option<VerifiedBatch>, Vec<(Pubkey, BlsError)>) {
-    let prepared_msg = PreparedHashedMessage::from_hashed_message(hashed_msg);
     let (aggregates, sender_vote_account_pubkeys, failed) = thread_pool.install(|| {
         unverified_votes
             .into_par_iter()
@@ -292,7 +319,7 @@ fn verify_individual_votes(
                 |(mut verified, mut sender_vote_account_pubkeys, mut failed),
                  (unverified_vote, sender_vote_account_pubkey)| {
                     let sender_identity_pubkey = unverified_vote.sender_identity_pubkey;
-                    match unverified_vote.verify(max_validators, Either::Right(&prepared_msg)) {
+                    match unverified_vote.verify(max_validators, Either::Right(prepared_msg)) {
                         Ok(aggregate) => {
                             verified.push(aggregate);
                             sender_vote_account_pubkeys.push(sender_vote_account_pubkey);
@@ -353,5 +380,91 @@ impl UnverifiedVotePayload {
             max_validators,
             vote_msg,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::*, agave_votor_messages::wire::get_vote_payload_to_sign,
+        agave_votor_transport::endpoint::stub_ban_channel_for_tests, rayon::ThreadPoolBuilder,
+        solana_bls_signatures::Keypair as BlsKeypair, solana_keypair::Keypair,
+        solana_signer::Signer,
+    };
+
+    const SHRED_VERSION: u16 = 7;
+    const MAX_VALIDATORS: usize = 8;
+
+    fn payload_of(vote: Vote) -> VotePayloadToSign {
+        VotePayloadToSign::new_from_vote(vote, SHRED_VERSION)
+    }
+
+    fn verify_with_cache(
+        vote: Vote,
+        signed_messages: &[&[u8]],
+        cache: &mut PayloadHashCache,
+    ) -> Option<VerifiedBatch> {
+        let mut payloads = signed_messages.iter().enumerate().map(|(rank, message)| {
+            let keypair = BlsKeypair::new();
+            let payload = UnverifiedVotePayload {
+                vote_message: UnverifiedVoteMessage {
+                    vote,
+                    signature: keypair.sign(message).into(),
+                    shred_version: SHRED_VERSION,
+                },
+                sender_bls_pubkey: keypair.public,
+                sender_identity_pubkey: Keypair::new().pubkey(),
+                rank: rank as u16,
+                stake: NonZeroStake::new(1).unwrap(),
+            };
+            (payload, Pubkey::new_unique())
+        });
+        let (first, first_pubkey) = payloads.next().unwrap();
+        let mut batch = UnverifiedBatch::new(payload_of(vote), first, first_pubkey);
+        payloads.for_each(|(payload, pubkey)| batch.push(payload, pubkey));
+
+        let (ban_sender, _receiver) = stub_ban_channel_for_tests(8);
+        let thread_pool = ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        batch.attach_cached_message(cache);
+        let (verified, fresh_message, _stats) =
+            batch.verify(MAX_VALIDATORS, &ban_sender, &thread_pool);
+        if let Some((payload, message)) = fresh_message {
+            cache.insert(payload, message);
+        }
+        verified
+    }
+
+    #[test]
+    fn test_verified_batch_populates_cache_and_second_verify_reuses_it() {
+        let vote = Vote::new_unique_notar(10);
+        let signed = get_vote_payload_to_sign(vote, SHRED_VERSION);
+        let mut cache = PayloadHashCache::default();
+
+        assert!(verify_with_cache(vote, &[&signed, &signed], &mut cache).is_some());
+        let cached = cache.get(&payload_of(vote)).unwrap();
+
+        assert!(verify_with_cache(vote, &[&signed, &signed], &mut cache).is_some());
+        assert!(Arc::ptr_eq(&cached, &cache.get(&payload_of(vote)).unwrap()));
+    }
+
+    #[test]
+    fn test_fallback_with_a_valid_vote_is_cached() {
+        let vote = Vote::new_unique_notar(10);
+        let signed = get_vote_payload_to_sign(vote, SHRED_VERSION);
+        let mut cache = PayloadHashCache::default();
+
+        let verified = verify_with_cache(vote, &[&signed, b"wrong message"], &mut cache);
+        assert_eq!(verified.unwrap().len(), 1);
+        assert!(cache.get(&payload_of(vote)).is_some());
+    }
+
+    #[test]
+    fn test_batch_without_valid_votes_is_not_cached() {
+        let vote = Vote::new_unique_notar(10);
+        let mut cache = PayloadHashCache::default();
+
+        let wrong: [&[u8]; 2] = [b"wrong message", b"other wrong message"];
+        assert!(verify_with_cache(vote, &wrong, &mut cache).is_none());
+        assert!(cache.get(&payload_of(vote)).is_none());
     }
 }

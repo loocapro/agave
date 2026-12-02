@@ -7,6 +7,7 @@ use {
         errors::SigVerifyError,
         generated_cert_types::GeneratedCertTypes,
         metric_types::ConsensusMetricsEventSender,
+        payload_hash_cache::PayloadHashCache,
         pubkeys::VerifiedVotorSlotsMessage,
         rank_map_cache::RankMapCache,
         rewards::{RewardInput, rewards_wants_vote},
@@ -153,6 +154,7 @@ struct SigVerifier {
     thread_pool: ThreadPool,
     generated_cert_types: Arc<GeneratedCertTypes>,
     vote_pool: VotePool,
+    payload_hash_cache: PayloadHashCache,
     rank_map_cache: RankMapCache,
 }
 
@@ -180,6 +182,7 @@ impl SigVerifier {
             stats: SigVerifierStats::default(),
             verified_certs: HashSet::new(),
             vote_pool: VotePool::default(),
+            payload_hash_cache: PayloadHashCache::default(),
             last_checked_root_slot: 0,
             cluster_info,
             leader_schedule,
@@ -253,6 +256,7 @@ impl SigVerifier {
             || {
                 verify_and_send_votes(
                     votes_buffer,
+                    &mut self.payload_hash_cache,
                     &root_bank,
                     my_pubkey,
                     &self.leader_schedule,
@@ -289,6 +293,7 @@ impl SigVerifier {
             self.last_checked_root_slot = root_slot;
             self.verified_certs.retain(|cert| cert.slot() >= root_slot);
             self.vote_pool.prune(root_slot);
+            self.payload_hash_cache.prune(root_slot);
         }
         self.rank_map_cache.purge(root_epoch);
     }

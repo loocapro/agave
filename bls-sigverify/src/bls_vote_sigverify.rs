@@ -3,6 +3,7 @@ use {
         bls_sigverifier::SigVerifierChannels,
         bls_vote_sigverify::batch::Batch,
         errors::SigVerifyVoteError,
+        payload_hash_cache::PayloadHashCache,
         stats::{SigVerifyVoteStats, VoteSenderStats, VoteVerificationStats},
     },
     agave_votor_messages::wire::VotePayloadToSign,
@@ -26,6 +27,7 @@ pub(crate) mod batch;
 /// Any vote that fails fallback individual signature verification will have its sender banlisted.
 pub(super) fn verify_and_send_votes(
     unverified_votes: &mut HashMap<VotePayloadToSign, Batch>,
+    payload_hash_cache: &mut PayloadHashCache,
     root_bank: &Bank,
     my_pubkey: &Pubkey,
     leader_schedule: &LeaderScheduleCache,
@@ -42,6 +44,9 @@ pub(super) fn verify_and_send_votes(
         .distinct_votes_stats
         .add_sample(unverified_votes.len() as u64);
 
+    for batch in unverified_votes.values_mut() {
+        batch.attach_cached_message(payload_hash_cache);
+    }
     let (votes_to_verify, vote_verification_stats) = thread_pool.install(|| {
         unverified_votes
             .par_iter_mut()
@@ -67,7 +72,8 @@ pub(super) fn verify_and_send_votes(
     stats.votes_to_sig_verify += votes_to_verify;
     stats.vote_verification_stats.merge(vote_verification_stats);
     let mut sender_stats = VoteSenderStats::default();
-    for (_, batch) in unverified_votes.drain() {
+    for (_, mut batch) in unverified_votes.drain() {
+        batch.cache_fresh_message(payload_hash_cache);
         batch.process(
             root_bank,
             leader_schedule,
