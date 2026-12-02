@@ -65,12 +65,15 @@ name = "agave-account-update-stream"
 version = "5.0.0-alpha.1"
 dependencies = [
  "agave-event-system",
+ "log",
  "solana-account",
  "solana-accounts-db",
  "solana-clock",
+ "solana-metrics",
  "solana-pubkey 4.4.0",
  "solana-signature",
  "solana-transaction",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

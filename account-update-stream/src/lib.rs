@@ -10,8 +10,12 @@
 
 mod chunks;
 mod event;
+mod fan_out;
+mod notifier;
 
 pub use {
     chunks::{AccountChunks, AssembledAccount, AssemblyError, CHUNK_CAPACITY, ChunkAssembler},
     event::{ACCOUNT_UPDATE_STREAM, AccountHeader, AccountUpdate, CELL_SIZE},
+    fan_out::FanOutNotifier,
+    notifier::AccountUpdateStreamNotifier,
 };
