@@ -5,6 +5,7 @@ use {
         fs::File,
         io::{self, BufReader},
         path::Path,
+        time::Duration,
     },
 };
 
@@ -28,6 +29,7 @@ pub fn replay(path: &Path, stats: &mut StreamStats) -> io::Result<String> {
         });
         records = records.saturating_add(1);
     }
+    stats.close_window(Duration::ZERO);
     Ok(format!(
         "capture cell_capacity={cell_capacity} records={records}"
     ))
