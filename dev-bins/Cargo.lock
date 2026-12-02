@@ -55,6 +55,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "agave-account-update-stream"
+version = "5.0.0-alpha.1"
+dependencies = [
+ "agave-event-system",
+ "log",
+ "solana-account",
+ "solana-accounts-db",
+ "solana-clock",
+ "solana-metrics",
+ "solana-pubkey 4.4.0",
+ "solana-signature",
+ "solana-transaction",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "agave-banking-stage-ingress-types"
 version = "5.0.0-alpha.1"
 dependencies = [
@@ -6311,6 +6327,7 @@ dependencies = [
 name = "solana-core"
 version = "5.0.0-alpha.1"
 dependencies = [
+ "agave-account-update-stream",
  "agave-banking-stage-ingress-types",
  "agave-bls-cert-verify",
  "agave-bls-sigverify",

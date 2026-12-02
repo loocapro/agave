@@ -634,6 +634,17 @@ pub fn add_args<'a>(app: App<'a, 'a>, default_args: &'a DefaultArgs) -> App<'a, 
             .help("Еnable Geyser interface even if no Geyser configs are specified."),
     )
     .arg(
+        Arg::with_name("account_update_stream")
+            .long("account-update-stream")
+            .takes_value(false)
+            .help(
+                "Publish committed account updates on the `accounts.update` event stream under \
+                 <LEDGER>/events. The stream stays off until enabled with \
+                 AGAVE_EVENTS=accounts.update or `agave-validator set-event-filter`. Snapshot \
+                 restore is not published.",
+            ),
+    )
+    .arg(
         Arg::with_name("process_ledger_before_services")
             .long("process-ledger-before-services")
             .hidden(hidden_unless_forced())

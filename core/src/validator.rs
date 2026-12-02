@@ -25,6 +25,7 @@ use {
         tpu::{Tpu, TpuSockets},
         tvu::{AlpenglowInitializationState, Tvu, TvuConfig, TvuSockets},
     },
+    agave_account_update_stream::{AccountUpdateStreamNotifier, FanOutNotifier},
     agave_event_system::{EventSystem, stream_policy::StreamPolicy},
     agave_jemalloc::group::ArenaGroup,
     agave_snapshots::{
@@ -327,6 +328,7 @@ pub struct ValidatorConfig {
     /// Specifies which plugins to start up with
     pub on_start_geyser_plugin_config_files: Option<Vec<PathBuf>>,
     pub geyser_plugin_always_enabled: bool,
+    pub account_update_stream: bool,
     pub rpc_addrs: Option<(SocketAddr, SocketAddr)>, // (JsonRpc, JsonRpcPubSub)
     pub pubsub_config: PubSubConfig,
     pub snapshot_config: SnapshotConfig,
@@ -410,6 +412,7 @@ impl ValidatorConfig {
             rpc_config: JsonRpcConfig::default_for_test(),
             on_start_geyser_plugin_config_files: None,
             geyser_plugin_always_enabled: false,
+            account_update_stream: false,
             rpc_addrs: None,
             pubsub_config: PubSubConfig::default_for_tests(),
             snapshot_config: SnapshotConfig::new_load_only(),
@@ -886,6 +889,15 @@ impl Validator {
         } else {
             (None, None, None, None, None, None)
         };
+        let account_update_stream = config
+            .account_update_stream
+            .then(|| Arc::new(AccountUpdateStreamNotifier::default()));
+        let accounts_update_notifier = FanOutNotifier::combine([
+            accounts_update_notifier,
+            account_update_stream
+                .clone()
+                .map(|stream| stream as AccountsUpdateNotifier),
+        ]);
 
         info!(
             "Geyser plugin: accounts_update_notifier: {}, transaction_notifier: {}, \
@@ -948,6 +960,11 @@ impl Validator {
         blockstore.set_shred_progress_signal(replay_wakeup_sender.clone());
 
         let event_system = initialize_event_system(&blockstore)?;
+        if let Some(account_update_stream) = &account_update_stream {
+            account_update_stream
+                .attach(&event_system)
+                .map_err(|err| anyhow!("failed to create the account update stream: {err}"))?;
+        }
         let (root_slot, hard_forks) = {
             let root_bank = bank_forks.read().unwrap().root_bank();
             (root_bank.slot(), root_bank.hard_forks())

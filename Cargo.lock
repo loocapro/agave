@@ -7979,6 +7979,7 @@ dependencies = [
 name = "solana-core"
 version = "5.0.0-alpha.1"
 dependencies = [
+ "agave-account-update-stream",
  "agave-banking-stage-ingress-types",
  "agave-bls-cert-verify",
  "agave-bls-sigverify",
