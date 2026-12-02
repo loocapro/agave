@@ -343,9 +343,21 @@ pub fn execute<'a, 'b: 'a>(
         let (compute_units_consumed, result) =
             vm.execute_program(executable, &mut execution_mode, &mut call_frames);
         let register_trace = std::mem::take(&mut vm.register_trace);
+        let mut stores_end = |vm_addr| {
+            vm.context()
+                .memory_contexts
+                .memory_mapping()
+                .ok()
+                .and_then(|mapping| mapping.stores_end(vm_addr))
+                .unwrap_or(usize::MAX)
+        };
+        let (stack_dirty_len, heap_dirty_len) = (
+            stores_end(ebpf::MM_STACK_START),
+            stores_end(ebpf::MM_HEAP_START),
+        );
         MEMORY_POOL.with_borrow_mut(|memory_pool| {
-            memory_pool.put_stack(stack);
-            memory_pool.put_heap(heap, mapped_heap_len);
+            memory_pool.put_stack(stack, stack_dirty_len);
+            memory_pool.put_heap(heap, mapped_heap_len.min(heap_dirty_len));
             memory_pool.put_call_frames(call_frames);
             debug_assert!(memory_pool.stack_len() <= MAX_INSTRUCTION_STACK_DEPTH_SIMD_0268);
             debug_assert!(memory_pool.heap_len() <= MAX_INSTRUCTION_STACK_DEPTH_SIMD_0268);
