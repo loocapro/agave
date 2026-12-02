@@ -1,10 +1,12 @@
 use {
     crate::{
-        ACCOUNT_UPDATE_STREAM, AccountUpdate, AssembledAccount, AssemblyError, ChunkAssembler,
+        ACCOUNT_UPDATE_STREAM, AccountUpdate, AssembledAccount, AssemblyError, CELL_SIZE,
+        ChunkAssembler,
     },
     agave_event_system::{
         event_metadata::monotonic_timestamp_ns,
         subscriber::{StreamExplorer, Subscriber, TryConnectError, TryConnectTypedError, Typed},
+        wincode,
     },
     log::warn,
     std::{
@@ -157,11 +159,12 @@ impl QueueWatch {
     }
 }
 
+/// One [`ChunkAssembler`] per lane, for chunks read live or from a capture.
 #[derive(Debug, Default)]
-struct LaneAssemblers(Vec<ChunkAssembler>);
+pub struct LaneAssemblers(Vec<ChunkAssembler>);
 
 impl LaneAssemblers {
-    fn push(&mut self, lane: usize, chunk: AccountUpdate) -> ChunkOutcome {
+    pub fn push(&mut self, lane: usize, chunk: AccountUpdate) -> ChunkOutcome {
         if self.0.len() <= lane {
             self.0
                 .resize_with(lane.saturating_add(1), ChunkAssembler::default);
@@ -208,6 +211,7 @@ pub struct AccountStreamReader {
     idle_since: Option<Instant>,
     reconnects: u64,
     rejected_on_replaced_queues: u64,
+    encoded: Vec<u8>,
 }
 
 impl AccountStreamReader {
@@ -228,21 +232,21 @@ impl AccountStreamReader {
             idle_since: None,
             reconnects: 0,
             rejected_on_replaced_queues: 0,
+            encoded: Vec::with_capacity(CELL_SIZE),
         })
     }
 
     /// Returns the next chunk, or `None` after one idle step. Call it in a loop.
     pub fn poll(&mut self) -> Option<Received> {
-        match self.try_receive() {
-            Some(received) => {
-                self.idle_since = None;
-                Some(received)
-            }
-            None => {
-                self.idle();
-                None
-            }
-        }
+        self.poll_with(false)
+    }
+
+    /// Like [`Self::poll`], plus the chunk's wincode encoding: the bytes the
+    /// validator wrote into the cell, without the cell's padding. Empty when
+    /// the chunk did not decode.
+    pub fn poll_encoded(&mut self) -> Option<(Received, &[u8])> {
+        let received = self.poll_with(true)?;
+        Some((received, &self.encoded))
     }
 
     pub fn reconnects(&self) -> u64 {
@@ -255,12 +259,31 @@ impl AccountStreamReader {
             .saturating_add(self.rejected_on_current_queue())
     }
 
-    fn try_receive(&mut self) -> Option<Received> {
+    fn poll_with(&mut self, encode: bool) -> Option<Received> {
+        match self.try_receive(encode) {
+            Some(received) => {
+                self.idle_since = None;
+                Some(received)
+            }
+            None => {
+                self.idle();
+                None
+            }
+        }
+    }
+
+    fn try_receive(&mut self, encode: bool) -> Option<Received> {
         let message = self.subscriber.try_recv().ok()?;
         let received_at_ns = monotonic_timestamp_ns();
         let lane = message.lane_metadata().lane();
+        self.encoded.clear();
         let outcome = match message.decode() {
-            Ok(chunk) => self.assemblers.push(lane, chunk),
+            Ok(chunk) => {
+                if encode {
+                    encode_into(&chunk, &mut self.encoded);
+                }
+                self.assemblers.push(lane, chunk)
+            }
             Err(_) => ChunkOutcome::DecodeError,
         };
         Some(Received {
@@ -304,6 +327,14 @@ impl AccountStreamReader {
             .map(|lane| lane.rejected_items())
             .fold(0, u64::saturating_add)
     }
+}
+
+fn encode_into(chunk: &AccountUpdate, encoded: &mut Vec<u8>) {
+    encoded.resize(CELL_SIZE, 0);
+    let mut unwritten = encoded.as_mut_slice();
+    wincode::serialize_into(&mut unwritten, chunk).expect("a decoded chunk fits its cell");
+    let written = CELL_SIZE.saturating_sub(unwritten.len());
+    encoded.truncate(written);
 }
 
 fn attach(events_dir: &Path) -> Result<AccountSubscriber, ConnectError> {
@@ -447,6 +478,20 @@ mod tests {
         ));
         assemblers.reset();
         assert!(assemblers.0.is_empty());
+    }
+
+    #[test]
+    fn encoding_matches_what_the_publisher_writes_into_the_cell() {
+        let mut chunk = AccountUpdate::empty();
+        chunk.data = vec![9; 100];
+        let mut cell = [0xAA; CELL_SIZE];
+        wincode::serialize_into(cell.as_mut_slice(), &chunk).unwrap();
+
+        let mut encoded = Vec::new();
+        encode_into(&chunk, &mut encoded);
+
+        assert_eq!(encoded, wincode::serialize(&chunk).unwrap());
+        assert_eq!(encoded, cell[..encoded.len()]);
     }
 
     #[test]

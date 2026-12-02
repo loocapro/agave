@@ -1,5 +1,5 @@
 use {
-    agave_account_update_stream::{AssembledAccount, ChunkOutcome, Received},
+    agave_account_update_stream::{AssembledAccount, CHUNK_CAPACITY, ChunkOutcome, Received},
     solana_pubkey::Pubkey,
     std::{collections::HashMap, fmt, time::Duration},
 };
@@ -61,7 +61,12 @@ impl StreamStats {
     fn observe_account(&mut self, account: &AssembledAccount, received_at_ns: u64) {
         let header = &account.header;
         self.window.accounts = self.window.accounts.saturating_add(1);
-        self.window.bytes = self.window.bytes.saturating_add(account.data.len() as u64);
+        let size = account.data.len() as u64;
+        self.window.bytes = self.window.bytes.saturating_add(size);
+        self.window.max_account_bytes = self.window.max_account_bytes.max(size);
+        if account.data.len() > CHUNK_CAPACITY {
+            self.window.multi_chunk_accounts = self.window.multi_chunk_accounts.saturating_add(1);
+        }
         self.window_latencies_ns
             .push(received_at_ns.saturating_sub(header.published_at_ns));
 
@@ -82,6 +87,8 @@ pub struct Counts {
     pub chunks: u64,
     pub accounts: u64,
     pub bytes: u64,
+    pub multi_chunk_accounts: u64,
+    pub max_account_bytes: u64,
     /// Accounts seen with a lower write version than one already seen for the same pubkey.
     pub out_of_order: u64,
     pub assembly_errors: u64,
@@ -96,6 +103,10 @@ impl Counts {
         self.chunks = self.chunks.saturating_add(other.chunks);
         self.accounts = self.accounts.saturating_add(other.accounts);
         self.bytes = self.bytes.saturating_add(other.bytes);
+        self.multi_chunk_accounts = self
+            .multi_chunk_accounts
+            .saturating_add(other.multi_chunk_accounts);
+        self.max_account_bytes = self.max_account_bytes.max(other.max_account_bytes);
         self.out_of_order = self.out_of_order.saturating_add(other.out_of_order);
         self.assembly_errors = self.assembly_errors.saturating_add(other.assembly_errors);
         self.decode_errors = self.decode_errors.saturating_add(other.decode_errors);
@@ -111,11 +122,14 @@ impl fmt::Display for Counts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "chunks={} accounts={} bytes={} out_of_order={} assembly_errors={} decode_errors={} \
-             ring_rejected={} reconnects={} slot_wait_retries={}",
+            "chunks={} accounts={} bytes={} multi_chunk_accounts={} max_account_bytes={} \
+             out_of_order={} assembly_errors={} decode_errors={} ring_rejected={} reconnects={} \
+             slot_wait_retries={}",
             self.chunks,
             self.accounts,
             self.bytes,
+            self.multi_chunk_accounts,
+            self.max_account_bytes,
             self.out_of_order,
             self.assembly_errors,
             self.decode_errors,

@@ -1,13 +1,17 @@
 //! Attaches to `<ledger>/events/accounts.update`, reassembles chunked
 //! accounts and prints rates, write-version ordering and publish-to-read
-//! latency every second and on exit.
+//! latency every second and on exit. Can record the chunks to a capture file
+//! and replay one offline.
 
+mod capture;
+mod replay;
 mod stats;
 
 use {
     agave_account_update_stream::{
         ACCOUNT_UPDATE_STREAM, AccountStreamReader, ConnectError, IdlePolicy,
     },
+    capture::Capture,
     clap::{App, Arg, crate_description, crate_name, value_t},
     stats::StreamStats,
     std::{
@@ -33,7 +37,7 @@ fn main() {
                 .long("ledger")
                 .value_name("DIR")
                 .takes_value(true)
-                .required(true)
+                .required_unless("replay")
                 .help("Ledger directory of the validator; the stream lives under <DIR>/events"),
         )
         .arg(
@@ -48,8 +52,43 @@ fn main() {
                 .long("no-retry")
                 .help("Exit with an error when all subscriber slots are taken instead of retrying"),
         )
+        .arg(
+            Arg::with_name("capture")
+                .long("capture")
+                .value_name("PATH")
+                .takes_value(true)
+                .help("Append every received chunk to a capture file"),
+        )
+        .arg(
+            Arg::with_name("capture_max_bytes")
+                .long("capture-max-bytes")
+                .value_name("BYTES")
+                .takes_value(true)
+                .requires("capture")
+                .help("Stop reading before the capture file would exceed BYTES"),
+        )
+        .arg(
+            Arg::with_name("replay")
+                .long("replay")
+                .value_name("PATH")
+                .takes_value(true)
+                .conflicts_with_all(&["ledger", "capture"])
+                .help("Replay a capture file through the chunk assemblers and print its totals"),
+        )
         .get_matches();
     let no_retry = matches.is_present("no_retry");
+
+    if let Some(path) = matches.value_of("replay") {
+        let mut stats = StreamStats::default();
+        match replay::replay(Path::new(path), &mut stats) {
+            Ok(summary) => println!("{summary} total {}", stats.total()),
+            Err(error) => {
+                eprintln!("error: replay {path}: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     if !cfg!(target_os = "linux") {
         eprintln!("event streams exist only on Linux");
@@ -70,12 +109,23 @@ fn main() {
         !stop.load(Ordering::Relaxed) && deadline.is_none_or(|deadline| Instant::now() < deadline)
     };
 
+    let mut capture = matches.value_of("capture").map(|path| {
+        let max_bytes = value_t!(matches, "capture_max_bytes", u64).unwrap_or(u64::MAX);
+        Capture::create(Path::new(path), max_bytes).unwrap_or_else(|error| {
+            eprintln!("error: create capture {path}: {error}");
+            std::process::exit(1);
+        })
+    });
+
     let mut stats = StreamStats::default();
     let Some(mut reader) = connect(&events_dir, no_retry, &mut stats, keep_running) else {
         std::process::exit(if keep_running() { 1 } else { 0 });
     };
-    read(&mut reader, &mut stats, keep_running);
+    read(&mut reader, &mut stats, capture.as_mut(), keep_running);
     println!("total {}", stats.total());
+    if let Some(capture) = capture {
+        println!("{}", capture.finish().expect("flush the capture"));
+    }
 }
 
 fn connect(
@@ -117,11 +167,21 @@ fn connect(
 fn read(
     reader: &mut AccountStreamReader,
     stats: &mut StreamStats,
+    mut capture: Option<&mut Capture>,
     keep_running: impl Fn() -> bool,
 ) {
     let mut window_start = Instant::now();
-    while keep_running() {
-        if let Some(received) = reader.poll() {
+    while keep_running() && !capture.as_ref().is_some_and(|capture| capture.is_full()) {
+        let received = match capture.as_deref_mut() {
+            None => reader.poll(),
+            Some(capture) => reader.poll_encoded().map(|(received, encoded)| {
+                capture
+                    .record(&received, encoded)
+                    .expect("append to the capture");
+                received
+            }),
+        };
+        if let Some(received) = received {
             stats.observe(received);
         }
         if window_start.elapsed() >= REPORT_INTERVAL {
