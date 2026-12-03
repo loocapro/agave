@@ -10180,8 +10180,7 @@ checksum = "dcf09694a0fc14e5ffb18f9b7b7c0f15ecb6eac5b5610bf76a1853459d19daf9"
 [[package]]
 name = "solana-sbpf"
 version = "0.29.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e299f25b8a88258d57bce424f3bda2e9fc835c005511b82dfbae4ecc15af07d"
+source = "git+https://github.com/loocapro/sbpf?branch=loocapro%2Fgrowable-regions-0.29#e98b0e604194a919cd5f6fc51d86e593ffe310b1"
 dependencies = [
  "byteorder",
  "combine 3.8.1",
