@@ -88,7 +88,7 @@ unsafe fn configure_program_regions<C: ContextObject>(
         panic!("the regions vector must have at least three entries")
     };
     *ro_area = executable.get_ro_region();
-    *stack_area = MemoryRegion::new(stack, MM_STACK_START);
+    *stack_area = MemoryRegion::new_growable(stack, MM_STACK_START);
     *heap_area = MemoryRegion::new(heap, MM_HEAP_START);
     mapping
         .initialize()
@@ -333,8 +333,15 @@ pub fn execute<'a, 'b: 'a>(
         let (compute_units_consumed, result) =
             vm.execute_program(executable, &mut execution_mode, &mut call_frames);
         let register_trace = std::mem::take(&mut vm.register_trace);
+        let stack_committed_len = vm
+            .context()
+            .memory_contexts
+            .memory_mapping()
+            .ok()
+            .and_then(|mapping| mapping.committed_len(MM_STACK_START))
+            .unwrap_or(usize::MAX);
         MEMORY_POOL.with_borrow_mut(|memory_pool| {
-            memory_pool.put_stack(stack);
+            memory_pool.put_stack(stack, stack_committed_len);
             memory_pool.put_heap(heap, mapped_heap_len);
             memory_pool.put_call_frames(call_frames);
             debug_assert!(memory_pool.stack_len() <= MAX_INSTRUCTION_STACK_DEPTH_SIMD_0268);

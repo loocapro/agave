@@ -61,6 +61,7 @@ impl Reset for AlignedMemory<{ HOST_ALIGN }> {
         if let Some(head) = slice.get_mut(..len) {
             head.fill(0);
         }
+        debug_assert!(slice.iter().all(|byte| *byte == 0));
     }
 }
 
@@ -133,9 +134,12 @@ impl VmMemoryPool {
             .unwrap_or_else(|| AlignedMemory::zero_filled(size))
     }
 
-    pub fn put_stack(&mut self, stack: AlignedMemory<{ HOST_ALIGN }>) -> bool {
-        let len = stack.len();
-        self.stack.put(stack, len)
+    pub fn put_stack(
+        &mut self,
+        stack: AlignedMemory<{ HOST_ALIGN }>,
+        committed_len: usize,
+    ) -> bool {
+        self.stack.put(stack, committed_len)
     }
 
     pub fn get_heap(&mut self, heap_size: u32) -> AlignedMemory<{ HOST_ALIGN }> {
