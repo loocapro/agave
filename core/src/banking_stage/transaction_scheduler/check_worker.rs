@@ -262,8 +262,6 @@ pub(crate) mod external {
     pub(crate) enum ExternalCheckWorkerError {
         #[error("Sender disconnected")]
         SenderDisconnected,
-        #[error("Allocation failed")]
-        AllocationFailure,
     }
 
     pub(crate) enum IterationResult {
@@ -397,17 +395,31 @@ pub(crate) mod external {
 
             Self::check_status_cache(&status_transactions, &mut responses, &working_bank);
 
-            let responses = resolve_responses_from_iter(&self.allocator, responses.into_iter())
-                .ok_or(ExternalCheckWorkerError::AllocationFailure)?;
+            let Some(responses_region) =
+                resolve_responses_from_iter(&self.allocator, responses.iter().copied())
+            else {
+                self.free_resolved_pubkeys(&responses);
+                return self.return_unprocessed_message(message, processed_codes::INVALID);
+            };
             self.sender
                 .try_write(CheckWorkerToPackMessage {
                     batch: message.batch,
                     processed_code: processed_codes::PROCESSED,
-                    responses,
+                    responses: responses_region,
                 })
                 .map_err(|_| ExternalCheckWorkerError::SenderDisconnected)?;
 
             Ok(())
+        }
+
+        fn free_resolved_pubkeys(&self, responses: &[CheckResponse]) {
+            for response in responses
+                .iter()
+                .filter(|response| response.resolved_pubkeys.num_pubkeys != 0)
+            {
+                // SAFETY: `export_resolved_pubkeys` allocated this region and it was never sent.
+                unsafe { self.allocator.free_offset(response.resolved_pubkeys.offset) };
+            }
         }
 
         fn check_transaction(
@@ -432,18 +444,21 @@ pub(crate) mod external {
                     let Ok((addresses, deactivation_slot)) =
                         root_bank.load_addresses_for_view(&transaction)
                     else {
-                        response.resolve_flags |= resolve_flags::FAILED;
-                        if flags & check_message_flags::CALCULATE_SCHEDULING_DETAILS != 0 {
-                            response.scheduling_details_flags |= scheduling_details_flags::FAILED;
-                        }
+                        Self::mark_resolution_failed(response, flags);
                         return Ok(None);
                     };
-                    self.export_resolved_pubkeys(
-                        addresses.as_ref().unwrap_or(&LoadedAddresses::default()),
-                        deactivation_slot,
-                        response,
-                        root_bank.slot(),
-                    )?;
+                    if self
+                        .export_resolved_pubkeys(
+                            addresses.as_ref().unwrap_or(&LoadedAddresses::default()),
+                            deactivation_slot,
+                            response,
+                            root_bank.slot(),
+                        )
+                        .is_none()
+                    {
+                        Self::mark_resolution_failed(response, flags);
+                        return Ok(None);
+                    }
                     Some((addresses, deactivation_slot))
                 } else {
                     None
@@ -477,21 +492,27 @@ pub(crate) mod external {
             Ok(Some(transaction))
         }
 
+        fn mark_resolution_failed(response: &mut CheckResponse, flags: u16) {
+            response.resolve_flags |= resolve_flags::FAILED;
+            if flags & check_message_flags::CALCULATE_SCHEDULING_DETAILS != 0 {
+                response.scheduling_details_flags |= scheduling_details_flags::FAILED;
+            }
+        }
+
         fn export_resolved_pubkeys(
             &self,
             addresses: &LoadedAddresses,
             alt_invalidation_slot: Slot,
             response: &mut CheckResponse,
             resolution_slot: Slot,
-        ) -> Result<(), ExternalCheckWorkerError> {
+        ) -> Option<()> {
             if addresses.is_empty() {
                 response.min_alt_deactivation_slot = Slot::MAX;
             } else {
                 let num_pubkeys = addresses.len();
                 let allocation = self
                     .allocator
-                    .allocate((num_pubkeys * core::mem::size_of::<Pubkey>()) as u32)
-                    .ok_or(ExternalCheckWorkerError::AllocationFailure)?;
+                    .allocate((num_pubkeys * core::mem::size_of::<Pubkey>()) as u32)?;
                 // SAFETY: the fresh allocation is sized for all loaded addresses
                 // and does not overlap with their source vectors.
                 unsafe {
@@ -508,7 +529,7 @@ pub(crate) mod external {
                 response.min_alt_deactivation_slot = alt_invalidation_slot;
             }
             response.resolution_slot = resolution_slot;
-            Ok(())
+            Some(())
         }
 
         fn return_unprocessed_message(
@@ -729,6 +750,7 @@ pub(crate) mod external {
             },
             solana_compute_budget_interface::ComputeBudgetInstruction,
             solana_hash::Hash,
+            solana_instruction::{AccountMeta, Instruction},
             solana_keypair::Keypair,
             solana_leader_schedule::SlotLeader,
             solana_ledger::genesis_utils::GenesisConfigInfo,
@@ -927,6 +949,171 @@ pub(crate) mod external {
                 recent_blockhash,
             ))
             .unwrap()
+        }
+
+        fn store_lookup_table(bank: &Bank, addresses: &[Pubkey]) -> Pubkey {
+            let table_key = Pubkey::new_unique();
+            let table_data = AddressLookupTable {
+                meta: LookupTableMeta::default(),
+                addresses: addresses.to_vec().into(),
+            }
+            .serialize_for_tests()
+            .unwrap();
+            let mut table_account =
+                AccountSharedData::new_with_data(1, vec![0; table_data.len()], &program::id());
+            table_account.set_data_from_slice(&table_data);
+            bank.store_account(&table_key, &table_account);
+            table_key
+        }
+
+        fn lookup_table_transaction(
+            test_frame: &CheckWorkerTestFrame,
+            addresses: &[Pubkey],
+        ) -> Vec<u8> {
+            let table_key = store_lookup_table(&test_frame.bank, addresses);
+            let fee_payer = Keypair::new();
+            let instruction = Instruction::new_with_bytes(
+                Pubkey::new_unique(),
+                &[],
+                addresses
+                    .iter()
+                    .map(|address| AccountMeta::new_readonly(*address, false))
+                    .collect(),
+            );
+            let message = v0::Message::try_compile(
+                &fee_payer.pubkey(),
+                &[instruction],
+                &[AddressLookupTableAccount {
+                    key: table_key,
+                    addresses: addresses.to_vec(),
+                }],
+                test_frame.bank.confirmed_last_blockhash(),
+            )
+            .unwrap();
+            let transaction =
+                VersionedTransaction::try_new(VersionedMessage::V0(message), &[&fee_payer])
+                    .unwrap();
+            wincode::serialize(&transaction).unwrap()
+        }
+
+        const RESPONSES_SIZE_CLASS: u32 = 256;
+        const RESOLVED_PUBKEYS_SIZE_CLASS: u32 = 512;
+
+        fn mixed_check_batch(test_frame: &CheckWorkerTestFrame) -> SharedBatch {
+            let addresses: Vec<_> = (0..10).map(|_| Pubkey::new_unique()).collect();
+            assert!(addresses.len() * size_of::<Pubkey>() > RESPONSES_SIZE_CLASS as usize);
+            test_frame.allocate_batch(&[
+                test_serialized_transaction(test_frame.bank.confirmed_last_blockhash()),
+                lookup_table_transaction(test_frame, &addresses),
+            ])
+        }
+
+        fn lookup_table_check_message(batch: &SharedBatch, flags: u16) -> PackToCheckWorkerMessage {
+            PackToCheckWorkerMessage {
+                flags: check_message_flags::LOAD_ADDRESS_LOOKUP_TABLES | flags,
+                batch: batch.region,
+            }
+        }
+
+        fn exhaust_arena(allocator: &rts_alloc::Allocator) -> Vec<std::ptr::NonNull<u8>> {
+            std::iter::from_fn(|| allocator.allocate(1)).collect()
+        }
+
+        fn release_arena(
+            allocator: &rts_alloc::Allocator,
+            allocations: Vec<std::ptr::NonNull<u8>>,
+        ) {
+            for allocation in allocations {
+                // SAFETY: each allocation came from `exhaust_arena` and is freed exactly once.
+                unsafe { allocator.free(allocation) };
+            }
+        }
+
+        #[test]
+        fn test_failed_response_allocation_returns_batch_unprocessed() {
+            let mut test_frame = setup_check_worker_test_frame();
+            let batch = mixed_check_batch(&test_frame);
+            let message =
+                lookup_table_check_message(&batch, check_message_flags::STATUS_CACHE_CHECKS);
+            let pubkeys_slab_holder = test_frame
+                .worker
+                .allocator
+                .allocate(RESOLVED_PUBKEYS_SIZE_CLASS)
+                .unwrap();
+            let held_bytes = test_frame.worker.allocator.outstanding_allocation_bytes();
+            let arena = exhaust_arena(&test_frame.allocator);
+            test_frame.send_message(message);
+
+            test_frame.iterate().unwrap();
+
+            let response = test_frame.recv_response();
+            assert_eq!(response.processed_code, processed_codes::INVALID);
+            assert_eq!(response.responses.num_transaction_responses, 0);
+            assert_eq!(response.responses.transaction_responses_offset, 0);
+            assert_eq!(
+                test_frame.worker.allocator.outstanding_allocation_bytes(),
+                held_bytes
+            );
+            assert!(test_frame.check_worker_to_pack.try_read().is_none());
+
+            release_arena(&test_frame.allocator, arena);
+            test_frame.send_message(message);
+            test_frame.iterate().unwrap();
+            let response = test_frame.recv_response();
+            assert_eq!(response.processed_code, processed_codes::PROCESSED);
+            assert_eq!(test_frame.check_responses(&response.responses).len(), 2);
+            test_frame.free_batch(batch);
+            // SAFETY: allocated above by the worker allocator and freed once.
+            unsafe { test_frame.worker.allocator.free(pubkeys_slab_holder) };
+        }
+
+        #[test]
+        fn test_failed_resolved_pubkeys_allocation_fails_resolution() {
+            let mut test_frame = setup_check_worker_test_frame();
+            let batch = mixed_check_batch(&test_frame);
+            let message = lookup_table_check_message(
+                &batch,
+                check_message_flags::CALCULATE_SCHEDULING_DETAILS,
+            );
+            let responses_slab_holder = test_frame
+                .worker
+                .allocator
+                .allocate(RESPONSES_SIZE_CLASS)
+                .unwrap();
+            let arena = exhaust_arena(&test_frame.allocator);
+            test_frame.send_message(message);
+
+            test_frame.iterate().unwrap();
+
+            let response = test_frame.recv_response();
+            assert_eq!(response.processed_code, processed_codes::PROCESSED);
+            let responses = test_frame.check_responses(&response.responses);
+            assert_eq!(responses.len(), 2);
+            assert_eq!(
+                responses[0].resolve_flags,
+                resolve_flags::REQUESTED | resolve_flags::PERFORMED
+            );
+            assert_eq!(
+                responses[1].resolve_flags,
+                resolve_flags::REQUESTED | resolve_flags::PERFORMED | resolve_flags::FAILED
+            );
+            assert_eq!(
+                responses[1].scheduling_details_flags,
+                scheduling_details_flags::REQUESTED
+                    | scheduling_details_flags::PERFORMED
+                    | scheduling_details_flags::FAILED
+            );
+            assert_eq!(responses[1].resolved_pubkeys.num_pubkeys, 0);
+
+            release_arena(&test_frame.allocator, arena);
+            test_frame.send_message(message);
+            test_frame.iterate().unwrap();
+            let response = test_frame.recv_response();
+            assert_eq!(response.processed_code, processed_codes::PROCESSED);
+            assert_eq!(test_frame.check_responses(&response.responses).len(), 2);
+            test_frame.free_batch(batch);
+            // SAFETY: allocated above by the worker allocator and freed once.
+            unsafe { test_frame.worker.allocator.free(responses_slab_holder) };
         }
 
         #[test]
