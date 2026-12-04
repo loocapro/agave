@@ -156,8 +156,6 @@ dependencies = [
 [[package]]
 name = "agave-event-system"
 version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "442e58916e9988a21151acdccfa1330665c72118d33fc345136c76c0c38c69df"
 dependencies = [
  "agave-event-system-derive",
  "getrandom 0.4.3",
@@ -172,8 +170,6 @@ dependencies = [
 [[package]]
 name = "agave-event-system-derive"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5fa174de6d5ae348fb19e20ba9f28b5bc6c31a067b8b660fed4047820ceb560c"
 dependencies = [
  "proc-macro-crate 3.5.0",
  "proc-macro2",
@@ -3602,10 +3598,8 @@ dependencies = [
  "agave-event-system",
  "atomic-waker",
  "bytes",
- "crossbeam-epoch",
  "crossbeam-utils",
  "libc",
- "rtrb",
  "tokio",
 ]
 
@@ -6262,12 +6256,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rtrb"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "342e1478a6e1c839e7405033eabfdc954d4d5dabd39f34e83420a43a95acfb04"
-
-[[package]]
 name = "rts-alloc"
 version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6789,8 +6777,6 @@ dependencies = [
 [[package]]
 name = "shaq"
 version = "5.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "207c1d045b8cbf1528558b9510e7e5f4b6474c2927ac5d86ddb8c178dde319ed"
 dependencies = [
  "libc",
  "loom",
