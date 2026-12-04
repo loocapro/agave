@@ -1,5 +1,8 @@
 use {
-    crate::account_event::{AccountHeader, AccountUpdate},
+    crate::{
+        account_event::{AccountHeader, AccountUpdate},
+        bench_probe::PublishLog,
+    },
     agave_event_system::{CreateStreamError, EventSystem, publisher::PublishError},
     hydrant::ring::{Lane, STREAM_CONFIG, Stream},
     log::warn,
@@ -57,6 +60,7 @@ pub struct AccountUpdateStreamNotifier {
     id: u64,
     stream: OnceLock<Stream<AccountUpdate>>,
     drops: DropCounters,
+    publish_log: Option<PublishLog>,
 }
 
 impl fmt::Debug for AccountUpdateStreamNotifier {
@@ -75,6 +79,7 @@ impl Default for AccountUpdateStreamNotifier {
             id: NEXT_NOTIFIER_ID.fetch_add(1, Ordering::Relaxed),
             stream: OnceLock::new(),
             drops: DropCounters::default(),
+            publish_log: PublishLog::from_env(),
         }
     }
 }
@@ -124,6 +129,9 @@ impl AccountsUpdateNotifierInterface for AccountUpdateStreamNotifier {
         if self.stream.get().is_some() {
             self.drops.report(slot);
         }
+        if let Some(log) = &self.publish_log {
+            log.flush();
+        }
     }
 
     fn snapshot_notifications_enabled(&self) -> bool {
@@ -140,7 +148,12 @@ impl AccountsUpdateNotifierInterface for AccountUpdateStreamNotifier {
         write_version: u64,
     ) {
         let header = header_at_commit(slot, bank_id, pubkey, account, txn, write_version);
-        if let Err(dropped) = self.publish(&header, account.data()) {
+        let stamp = self.publish_log.as_ref().and_then(|log| log.stamp(write_version, account.data().len()));
+        let published = self.publish(&header, account.data());
+        if let (Some(log), Some(at_ns)) = (&self.publish_log, stamp) {
+            log.record(write_version, slot, at_ns, account.data().len(), published.is_ok());
+        }
+        if let Err(dropped) = published {
             self.drops.count(dropped);
         }
     }

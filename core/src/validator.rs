@@ -25,7 +25,7 @@ use {
         tpu::{Tpu, TpuSockets},
         tvu::{AlpenglowInitializationState, Tvu, TvuConfig, TvuSockets},
     },
-    agave_account_update_stream::{AccountUpdateStreamNotifier, FanOutNotifier},
+    agave_account_update_stream::{AccountUpdateStreamNotifier, FanOutNotifier, TimedNotifier},
     agave_event_system::{EventSystem, stream_policy::StreamPolicy},
     agave_jemalloc::group::ArenaGroup,
     agave_snapshots::{
@@ -893,10 +893,10 @@ impl Validator {
             .account_update_stream
             .then(|| Arc::new(AccountUpdateStreamNotifier::default()));
         let accounts_update_notifier = FanOutNotifier::combine([
-            accounts_update_notifier,
+            accounts_update_notifier.map(|plugins| TimedNotifier::wrap("geyser", plugins)),
             account_update_stream
                 .clone()
-                .map(|stream| stream as AccountsUpdateNotifier),
+                .map(|stream| TimedNotifier::wrap("stream", stream)),
         ]);
 
         info!(

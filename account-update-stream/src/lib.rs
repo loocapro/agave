@@ -19,6 +19,8 @@ use example_shims::{account, wire};
 #[path = "../../../hydrant/examples/solana-geyser/account_event.rs"]
 mod account_event;
 #[cfg(feature = "publisher")]
+mod bench_probe;
+#[cfg(feature = "publisher")]
 mod fan_out;
 #[cfg(feature = "publisher")]
 mod notifier;
@@ -26,6 +28,7 @@ mod notifier;
 #[cfg(feature = "publisher")]
 pub use {
     account_event::{ACCOUNT_UPDATE_STREAM, AccountHeader, AccountUpdate},
+    bench_probe::TimedNotifier,
     fan_out::FanOutNotifier,
     notifier::AccountUpdateStreamNotifier,
 };
