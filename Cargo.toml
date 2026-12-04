@@ -3,7 +3,6 @@ members = [
     "account-decoder",
     "account-decoder-client-types",
     "account-update-stream",
-    "account-update-stream/reader",
     "accounts-db",
     "accounts-db/store-histogram",
     "banking-stage-ingress-types",
@@ -198,6 +197,7 @@ new_without_default = "allow"
 [workspace.dependencies]
 Inflector = "0.11.4"
 agave-account-update-stream = { path = "account-update-stream", version = "=5.0.0-alpha.1", default-features = false, features = ["agave-unstable-api"] }
+hydrant = { path = "../hydrant" }
 agave-banking-stage-ingress-types = { path = "banking-stage-ingress-types", version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
 agave-bls-cert-verify = { path = "bls-cert-verify", version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
 agave-bls-sigverify = { path = "bls-sigverify", version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }

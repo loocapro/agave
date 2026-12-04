@@ -61,21 +61,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "agave-account-stream-reader"
-version = "5.0.0-alpha.1"
-dependencies = [
- "agave-account-update-stream",
- "clap 2.33.3",
- "ctrlc",
- "solana-pubkey 4.4.0",
- "solana-version",
-]
-
-[[package]]
 name = "agave-account-update-stream"
 version = "5.0.0-alpha.1"
 dependencies = [
  "agave-event-system",
+ "hydrant",
  "log",
  "solana-account",
  "solana-accounts-db",
@@ -85,7 +75,6 @@ dependencies = [
  "solana-signature",
  "solana-transaction",
  "tempfile",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3607,6 +3596,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hydrant"
+version = "0.1.0"
+dependencies = [
+ "agave-event-system",
+ "atomic-waker",
+ "bytes",
+ "crossbeam-epoch",
+ "crossbeam-utils",
+ "libc",
+ "rtrb",
+ "tokio",
+]
+
+[[package]]
 name = "hyper"
 version = "0.14.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6257,6 +6260,12 @@ dependencies = [
  "libc",
  "winapi",
 ]
+
+[[package]]
+name = "rtrb"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "342e1478a6e1c839e7405033eabfdc954d4d5dabd39f34e83420a43a95acfb04"
 
 [[package]]
 name = "rts-alloc"

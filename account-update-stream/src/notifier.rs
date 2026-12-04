@@ -1,13 +1,7 @@
 use {
-    crate::{
-        chunks::AccountChunks,
-        event::{ACCOUNT_UPDATE_STREAM, AccountHeader, AccountUpdate},
-    },
-    agave_event_system::{
-        CreateStreamError, EventSystem, PublisherFactory, StreamConfig,
-        event_metadata::monotonic_timestamp_ns,
-        publisher::{PublishError, Publisher},
-    },
+    crate::account_event::{AccountHeader, AccountUpdate},
+    agave_event_system::{CreateStreamError, EventSystem, publisher::PublishError},
+    hydrant::ring::{Lane, STREAM_CONFIG, Stream},
     log::warn,
     solana_account::{AccountSharedData, ReadableAccount},
     solana_accounts_db::{
@@ -20,6 +14,7 @@ use {
     solana_transaction::sanitized::SanitizedTransaction,
     std::{
         cell::RefCell,
+        fmt,
         sync::{
             OnceLock,
             atomic::{AtomicU64, Ordering},
@@ -37,7 +32,8 @@ fn header_at_commit(
     write_version: u64,
 ) -> AccountHeader {
     AccountHeader {
-        published_at_ns: monotonic_timestamp_ns(),
+        // The lane stamps every cell itself; the header's stamp is never written.
+        published_at_ns: 0,
         slot,
         bank_id: bank_id.into(),
         write_version,
@@ -49,28 +45,28 @@ fn header_at_commit(
     }
 }
 
-const STREAM_CONFIG: StreamConfig = StreamConfig {
-    // A 10 MiB account is ~2,700 chunks and must fit in one lane as a single batch.
-    capacity: 4096,
-    // One lane per committing thread: replay handlers, banking workers and reward pools.
-    publisher_slots: 64,
-    // Every subscriber gates every publisher, so allow a consumer and a debug tap only.
-    subscriber_slots: 2,
-};
-
 static NEXT_NOTIFIER_ID: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
-    static LANE: RefCell<Lane> = const { RefCell::new(Lane::Unbound) };
+    static BINDING: RefCell<Binding> = const { RefCell::new(Binding::Unbound) };
 }
 
 /// Created before the ledger loads and attached once the event system exists,
 /// so snapshot restore is never published.
-#[derive(Debug)]
 pub struct AccountUpdateStreamNotifier {
     id: u64,
-    stream: OnceLock<PublisherFactory<AccountUpdate>>,
+    stream: OnceLock<Stream<AccountUpdate>>,
     drops: DropCounters,
+}
+
+impl fmt::Debug for AccountUpdateStreamNotifier {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("AccountUpdateStreamNotifier")
+            .field("id", &self.id)
+            .field("attached", &self.stream.get().is_some())
+            .field("drops", &self.drops)
+            .finish()
+    }
 }
 
 impl Default for AccountUpdateStreamNotifier {
@@ -85,7 +81,7 @@ impl Default for AccountUpdateStreamNotifier {
 
 impl AccountUpdateStreamNotifier {
     pub fn attach(&self, event_system: &EventSystem) -> Result<(), CreateStreamError> {
-        let stream = event_system.create_stream(ACCOUNT_UPDATE_STREAM, STREAM_CONFIG)?;
+        let stream = Stream::create(event_system, STREAM_CONFIG)?;
         if self.stream.set(stream).is_err() {
             warn!("account update stream is already attached");
         }
@@ -93,24 +89,22 @@ impl AccountUpdateStreamNotifier {
     }
 
     fn publish(&self, header: &AccountHeader, data: &[u8]) -> Result<(), DroppedUpdate> {
-        self.with_lane(|publisher, chunks| publisher.publish_batch(chunks.split(header, data)))?
+        self.with_lane(|lane| lane.publish(header, data))?
             .map_err(DroppedUpdate::from)
     }
 
     fn with_lane<R>(
         &self,
-        use_lane: impl FnOnce(&mut Publisher<AccountUpdate>, &mut AccountChunks) -> R,
+        use_lane: impl FnOnce(&mut Lane<AccountUpdate>) -> R,
     ) -> Result<R, LaneUnavailable> {
         let stream = self.stream.get().ok_or(LaneUnavailable::Detached)?;
-        LANE.with_borrow_mut(|lane| {
-            if !lane.belongs_to(self.id) {
-                *lane = Lane::bind(self.id, stream);
+        BINDING.with_borrow_mut(|binding| {
+            if !binding.belongs_to(self.id) {
+                *binding = Binding::bind(self.id, stream);
             }
-            match lane {
-                Lane::Bound {
-                    publisher, chunks, ..
-                } => Ok(use_lane(publisher, chunks)),
-                Lane::Unbound | Lane::Exhausted { .. } => Err(LaneUnavailable::Exhausted),
+            match binding {
+                Binding::Bound { lane, .. } => Ok(use_lane(lane)),
+                Binding::Unbound | Binding::Exhausted { .. } => Err(LaneUnavailable::Exhausted),
             }
         })
     }
@@ -118,7 +112,7 @@ impl AccountUpdateStreamNotifier {
 
 impl AccountsUpdateNotifierInterface for AccountUpdateStreamNotifier {
     fn account_notifications_enabled(&self) -> bool {
-        match self.with_lane(|publisher, _| publisher.is_enabled()) {
+        match self.with_lane(|lane| lane.is_enabled()) {
             Ok(enabled) => enabled,
             Err(LaneUnavailable::Detached) => false,
             // Keep notifications flowing so the lost updates are counted, not silently skipped.
@@ -156,26 +150,21 @@ impl AccountsUpdateNotifierInterface for AccountUpdateStreamNotifier {
     fn notify_end_of_restore_from_snapshot(&self) {}
 }
 
-enum Lane {
+enum Binding {
     Unbound,
     Bound {
         notifier_id: u64,
-        publisher: Publisher<AccountUpdate>,
-        chunks: AccountChunks,
+        lane: Lane<AccountUpdate>,
     },
     Exhausted {
         notifier_id: u64,
     },
 }
 
-impl Lane {
-    fn bind(notifier_id: u64, stream: &PublisherFactory<AccountUpdate>) -> Self {
-        match stream.try_create_publisher() {
-            Some(publisher) => Self::Bound {
-                notifier_id,
-                publisher,
-                chunks: AccountChunks::default(),
-            },
+impl Binding {
+    fn bind(notifier_id: u64, stream: &Stream<AccountUpdate>) -> Self {
+        match stream.try_lane() {
+            Some(lane) => Self::Bound { notifier_id, lane },
             None => {
                 warn!(
                     "account update stream has no free lane for thread {:?}; its updates are \
@@ -297,21 +286,18 @@ mod tests {
     mod linux {
         use {
             super::*,
-            crate::{
-                chunks::{CHUNK_CAPACITY, ChunkAssembler},
-                reader::{AccountStreamReader, ChunkOutcome, ConnectError, IdlePolicy},
-            },
+            crate::account_event::{ACCOUNT_UPDATE_STREAM, CHUNK_CAPACITY},
             agave_event_system::{
                 stream_policy::StreamPolicy,
                 subscriber::{StreamExplorer, Subscriber, Typed},
             },
-            std::time::{Duration, Instant},
+            std::time::Duration,
             tempfile::TempDir,
         };
 
         struct Fixture {
             directory: TempDir,
-            event_system: EventSystem,
+            _event_system: EventSystem,
             notifier: AccountUpdateStreamNotifier,
         }
 
@@ -324,34 +310,9 @@ mod tests {
                 notifier.attach(&event_system).unwrap();
                 Self {
                     directory,
-                    event_system,
+                    _event_system: event_system,
                     notifier,
                 }
-            }
-
-            fn events_dir(&self) -> std::path::PathBuf {
-                self.directory.path().join("events")
-            }
-
-            fn set_policy(&self, policy: &str) {
-                self.event_system
-                    .set_stream_policy(policy.parse::<StreamPolicy>().unwrap());
-            }
-
-            fn read_published(&self, reader: &mut AccountStreamReader, data: &[u8]) -> Vec<u8> {
-                let start = Instant::now();
-                while start.elapsed() < Duration::from_secs(5) {
-                    notify(&self.notifier, data.to_vec());
-                    let window_start = Instant::now();
-                    while window_start.elapsed() < Duration::from_millis(20) {
-                        if let Some(ChunkOutcome::Account(account)) =
-                            reader.poll().map(|received| received.outcome)
-                        {
-                            return account.data;
-                        }
-                    }
-                }
-                panic!("the reader received no account within 5 s");
             }
 
             fn subscribe(&self) -> Subscriber<Typed<AccountUpdate>> {
@@ -364,19 +325,23 @@ mod tests {
             }
         }
 
-        fn receive_account(subscriber: &mut Subscriber<Typed<AccountUpdate>>) -> Vec<u8> {
-            let mut assembler = ChunkAssembler::default();
+        fn receive_cells(
+            subscriber: &mut Subscriber<Typed<AccountUpdate>>,
+        ) -> Vec<AccountUpdate> {
+            let mut cells = Vec::new();
             loop {
                 let message = subscriber.recv_timeout(Duration::from_secs(1)).unwrap();
-                let chunk = message.decode().unwrap();
-                if let Some(account) = assembler.push(chunk).unwrap() {
-                    return account.data;
+                let cell: AccountUpdate = message.decode().unwrap();
+                let last = cell.chunk_index + 1 == cell.chunk_count;
+                cells.push(cell);
+                if last {
+                    return cells;
                 }
             }
         }
 
         #[test]
-        fn enabled_stream_delivers_small_and_chunked_accounts() {
+        fn lane_publishes_stamped_and_sequenced_cells() {
             let fixture = Fixture::enabled();
             let mut subscriber = fixture.subscribe();
             assert!(fixture.notifier.account_notifications_enabled());
@@ -385,49 +350,17 @@ mod tests {
             notify(&fixture.notifier, b"small".to_vec());
             notify(&fixture.notifier, large.clone());
 
-            assert_eq!(receive_account(&mut subscriber), b"small");
-            assert_eq!(receive_account(&mut subscriber), large);
-        }
+            let small = receive_cells(&mut subscriber);
+            assert_eq!(small.len(), 1);
+            assert_eq!(small[0].data, b"small");
+            assert_ne!(small[0].published_at_ns, 0);
 
-        #[test]
-        fn reader_delivers_chunked_accounts() {
-            let fixture = Fixture::enabled();
-            let mut reader =
-                AccountStreamReader::connect(fixture.events_dir(), IdlePolicy::default()).unwrap();
-
-            let large = vec![3; 2 * CHUNK_CAPACITY + 1];
-            assert_eq!(fixture.read_published(&mut reader, &large), large);
-            assert_eq!(reader.reconnects(), 0);
-        }
-
-        #[test]
-        fn reader_reconnects_after_the_queue_is_recreated() {
-            let fixture = Fixture::enabled();
-            let mut reader =
-                AccountStreamReader::connect(fixture.events_dir(), IdlePolicy::busy_poll())
-                    .unwrap();
-            assert_eq!(fixture.read_published(&mut reader, b"before"), b"before");
-
-            fixture.set_policy("accounts.=off");
-            fixture.set_policy("accounts.=on");
-
-            assert_eq!(fixture.read_published(&mut reader, b"after"), b"after");
-            assert_eq!(reader.reconnects(), 1);
-        }
-
-        #[test]
-        fn third_reader_gets_a_typed_slot_error_until_one_exits() {
-            let fixture = Fixture::enabled();
-            let first =
-                AccountStreamReader::connect(fixture.events_dir(), IdlePolicy::default()).unwrap();
-            let _second =
-                AccountStreamReader::connect(fixture.events_dir(), IdlePolicy::default()).unwrap();
-
-            let third = AccountStreamReader::connect(fixture.events_dir(), IdlePolicy::default());
-            assert!(matches!(third, Err(ConnectError::SubscriberSlotsExhausted)));
-
-            drop(first);
-            AccountStreamReader::connect(fixture.events_dir(), IdlePolicy::default()).unwrap();
+            let chunks = receive_cells(&mut subscriber);
+            assert_eq!(chunks.len(), 4);
+            assert!(chunks.iter().all(|cell| cell.lane_seq == small[0].lane_seq + 1
+                && cell.lane_nonce == small[0].lane_nonce
+                && cell.write_version == 100));
+            assert_eq!(chunks.concat_data(), large);
         }
 
         #[test]
@@ -439,6 +372,16 @@ mod tests {
             }
 
             assert!(fixture.notifier.drops.ring_full.load(Ordering::Relaxed) > 0);
+        }
+
+        trait ConcatData {
+            fn concat_data(&self) -> Vec<u8>;
+        }
+
+        impl ConcatData for Vec<AccountUpdate> {
+            fn concat_data(&self) -> Vec<u8> {
+                self.iter().flat_map(|cell| cell.data.iter().copied()).collect()
+            }
         }
     }
 }

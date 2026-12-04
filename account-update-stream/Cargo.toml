@@ -1,6 +1,6 @@
 [package]
 name = "agave-account-update-stream"
-description = "Publishes account updates on an agave-event-system stream."
+description = "Publishes account updates on hydrant's account-update ring."
 documentation = "https://docs.rs/agave-account-update-stream"
 version = { workspace = true }
 authors = { workspace = true }
@@ -19,23 +19,29 @@ rustdoc-args = ["--cfg=docsrs"]
 default = ["publisher"]
 agave-unstable-api = []
 publisher = [
+    "dep:agave-event-system",
+    "dep:hydrant",
+    "dep:log",
     "dep:solana-account",
     "dep:solana-accounts-db",
+    "dep:solana-clock",
     "dep:solana-metrics",
+    "dep:solana-pubkey",
+    "dep:solana-signature",
     "dep:solana-transaction",
 ]
 
 [dependencies]
-agave-event-system = { workspace = true }
-log = { workspace = true }
+agave-event-system = { workspace = true, optional = true }
+hydrant = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
 solana-account = { workspace = true, optional = true }
 solana-accounts-db = { workspace = true, optional = true }
-solana-clock = { workspace = true }
+solana-clock = { workspace = true, optional = true }
 solana-metrics = { workspace = true, optional = true }
-solana-pubkey = { workspace = true }
-solana-signature = { workspace = true }
+solana-pubkey = { workspace = true, optional = true }
+solana-signature = { workspace = true, optional = true }
 solana-transaction = { workspace = true, optional = true }
-thiserror = { workspace = true }
 
 [dev-dependencies]
 solana-pubkey = { workspace = true, features = ["std"] }
