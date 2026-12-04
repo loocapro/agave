@@ -1,10 +1,10 @@
 use {
     crate::{
-        account_event::{AccountHeader, AccountUpdate},
+        account_event::{ACCOUNT_STREAM_CONFIG, AccountHeader, AccountUpdate},
         bench_probe::PublishLog,
     },
     agave_event_system::{CreateStreamError, EventSystem, publisher::PublishError},
-    hydrant::ring::{Lane, STREAM_CONFIG, Stream},
+    hydrant::ring::{Lane, Stream},
     log::warn,
     solana_account::{AccountSharedData, ReadableAccount},
     solana_accounts_db::{
@@ -44,6 +44,7 @@ fn header_at_commit(
         owner: *account.owner(),
         lamports: account.lamports(),
         executable: account.executable(),
+        rent_epoch: account.rent_epoch(),
         txn_signature: txn.map(|txn| *txn.signature()),
     }
 }
@@ -86,7 +87,7 @@ impl Default for AccountUpdateStreamNotifier {
 
 impl AccountUpdateStreamNotifier {
     pub fn attach(&self, event_system: &EventSystem) -> Result<(), CreateStreamError> {
-        let stream = Stream::create(event_system, STREAM_CONFIG)?;
+        let stream = Stream::create(event_system, ACCOUNT_STREAM_CONFIG)?;
         if self.stream.set(stream).is_err() {
             warn!("account update stream is already attached");
         }
@@ -380,7 +381,7 @@ mod tests {
         fn full_ring_drops_and_counts_without_blocking() {
             let fixture = Fixture::enabled();
             let _stalled_subscriber = fixture.subscribe();
-            for _ in 0..2 * STREAM_CONFIG.capacity {
+            for _ in 0..2 * ACCOUNT_STREAM_CONFIG.capacity {
                 notify(&fixture.notifier, Vec::new());
             }
 

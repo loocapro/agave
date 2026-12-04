@@ -13,11 +13,14 @@ mod example_shims;
 use example_shims::{account, wire};
 
 // hydrant keeps the account event in its example server; include it verbatim so
-// a cell format change in hydrant needs only a rebuild here.
+// a cell format change in hydrant needs only a rebuild here. Its reader-side
+// names (prost, yellowstone) resolve to the shims.
 #[cfg(feature = "publisher")]
 #[allow(dead_code)]
-#[path = "../../../hydrant/examples/solana-geyser/account_event.rs"]
-mod account_event;
+mod account_event {
+    use crate::example_shims::{prost, yellowstone_grpc_proto};
+    include!("../../../hydrant/examples/solana-geyser/account_event.rs");
+}
 #[cfg(feature = "publisher")]
 mod bench_probe;
 #[cfg(feature = "publisher")]

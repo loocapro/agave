@@ -1,26 +1,73 @@
-//! Reader-side types that hydrant's `account_event.rs` names. The publisher
-//! never assembles accounts, so these only satisfy its `Chunked` impl.
+//! Reader-side names that hydrant's `account_event.rs` uses. The publisher
+//! never frames, assembles or decodes accounts, so these only let it compile.
 
 pub mod wire {
-    pub struct FrameBuf;
+    use crate::account_event::AccountHeader;
 
-    impl FrameBuf {
-        pub fn start(_first: &[u8], _remaining_chunks: usize, _chunk_capacity: usize) -> Self {
-            Self
-        }
+    pub const MAX_PREFIX: usize = 128;
+    pub const MAX_SUFFIX: usize = 128;
 
-        pub fn extend(&mut self, _chunk: &[u8]) {}
+    pub fn encode_prefix(_: &AccountHeader, _: usize, _: &mut [u8; MAX_PREFIX]) -> usize {
+        0
+    }
+
+    pub fn encode_suffix(_: &AccountHeader, _: u64, _: &mut [u8; MAX_SUFFIX]) -> usize {
+        0
     }
 }
 
 pub mod account {
-    use {super::wire::FrameBuf, crate::account_event::AccountHeader};
+    use crate::account_event::AccountHeader;
 
-    pub struct Update;
+    #[derive(Clone, Copy)]
+    pub struct AccountMeta;
 
-    impl Update {
-        pub fn from_frame(_header: AccountHeader, _frame: FrameBuf) -> Self {
+    impl AccountMeta {
+        pub fn from_header(_: &AccountHeader, _: (usize, usize)) -> Self {
             Self
+        }
+    }
+}
+
+pub mod prost {
+    pub trait Message: Sized {
+        fn decode(bytes: &[u8]) -> Result<Self, ()>;
+    }
+}
+
+pub mod yellowstone_grpc_proto {
+    pub mod geyser {
+        use super::super::prost::Message;
+
+        pub struct SubscribeUpdate {
+            pub update_oneof: Option<subscribe_update::UpdateOneof>,
+        }
+
+        impl Message for SubscribeUpdate {
+            fn decode(_: &[u8]) -> Result<Self, ()> {
+                Err(())
+            }
+        }
+
+        pub struct SubscribeUpdateAccount {
+            pub account: Option<SubscribeUpdateAccountInfo>,
+            pub bank_id: Option<u64>,
+        }
+
+        pub struct SubscribeUpdateAccountInfo {
+            pub pubkey: Vec<u8>,
+            pub lamports: u64,
+            pub owner: Vec<u8>,
+            pub executable: bool,
+            pub rent_epoch: u64,
+            pub write_version: u64,
+            pub txn_signature: Option<Vec<u8>>,
+        }
+
+        pub mod subscribe_update {
+            pub enum UpdateOneof {
+                Account(super::SubscribeUpdateAccount),
+            }
         }
     }
 }
