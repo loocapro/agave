@@ -8,7 +8,7 @@
 //! the validator never blocks.
 
 #[cfg(feature = "publisher")]
-use hydrant_geyser::account_event;
+use hydrant_solana::account_event;
 #[cfg(feature = "publisher")]
 mod bench_probe;
 #[cfg(feature = "publisher")]

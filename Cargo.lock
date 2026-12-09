@@ -66,7 +66,7 @@ version = "5.0.0-alpha.1"
 dependencies = [
  "agave-event-system",
  "hydrant",
- "hydrant-geyser",
+ "hydrant-solana",
  "log",
  "solana-account",
  "solana-accounts-db",
@@ -3597,7 +3597,7 @@ dependencies = [
 [[package]]
 name = "hydrant"
 version = "0.1.0"
-source = "git+https://github.com/loocapro/hydrant?rev=2cefe701b1fe05423c26cc23ec0ec169f1a0879e#2cefe701b1fe05423c26cc23ec0ec169f1a0879e"
+source = "git+https://github.com/loocapro/hydrant?rev=fd599128cd50a885c2c97430caf2f08d197a1f7e#fd599128cd50a885c2c97430caf2f08d197a1f7e"
 dependencies = [
  "agave-event-system",
  "atomic-waker",
@@ -3607,9 +3607,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "hydrant-geyser"
+name = "hydrant-solana"
 version = "0.1.0"
-source = "git+https://github.com/loocapro/hydrant?rev=2cefe701b1fe05423c26cc23ec0ec169f1a0879e#2cefe701b1fe05423c26cc23ec0ec169f1a0879e"
+source = "git+https://github.com/loocapro/hydrant?rev=fd599128cd50a885c2c97430caf2f08d197a1f7e#fd599128cd50a885c2c97430caf2f08d197a1f7e"
 dependencies = [
  "agave-event-system",
  "hydrant",
