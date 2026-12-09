@@ -197,8 +197,8 @@ new_without_default = "allow"
 [workspace.dependencies]
 Inflector = "0.11.4"
 agave-account-update-stream = { path = "account-update-stream", version = "=5.0.0-alpha.1", default-features = false, features = ["agave-unstable-api"] }
-hydrant = { git = "https://github.com/loocapro/hydrant", rev = "905a067bdfe9d961fe13d1fcc05762eab5932691", default-features = false }
-solana-hydrant = { git = "https://github.com/loocapro/hydrant", rev = "905a067bdfe9d961fe13d1fcc05762eab5932691", default-features = false }
+hydrant = { git = "https://github.com/loocapro/hydrant", rev = "fe53f81839acf07686d87ca2b58815b75724a772", default-features = false }
+solana-hydrant = { git = "https://github.com/loocapro/hydrant", rev = "fe53f81839acf07686d87ca2b58815b75724a772", default-features = false }
 agave-banking-stage-ingress-types = { path = "banking-stage-ingress-types", version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
 agave-bls-cert-verify = { path = "bls-cert-verify", version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
 agave-bls-sigverify = { path = "bls-sigverify", version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
