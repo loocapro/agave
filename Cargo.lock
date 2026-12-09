@@ -66,6 +66,7 @@ version = "5.0.0-alpha.1"
 dependencies = [
  "agave-event-system",
  "hydrant",
+ "hydrant-geyser",
  "log",
  "solana-account",
  "solana-accounts-db",
@@ -156,6 +157,7 @@ dependencies = [
 [[package]]
 name = "agave-event-system"
 version = "0.3.1"
+source = "git+https://github.com/loocapro/agave-sdk?rev=0e110cb32eb4d011913fe3bc8a245757e9f0db2f#0e110cb32eb4d011913fe3bc8a245757e9f0db2f"
 dependencies = [
  "agave-event-system-derive",
  "getrandom 0.4.3",
@@ -170,6 +172,7 @@ dependencies = [
 [[package]]
 name = "agave-event-system-derive"
 version = "0.3.0"
+source = "git+https://github.com/loocapro/agave-sdk?rev=0e110cb32eb4d011913fe3bc8a245757e9f0db2f#0e110cb32eb4d011913fe3bc8a245757e9f0db2f"
 dependencies = [
  "proc-macro-crate 3.5.0",
  "proc-macro2",
@@ -3594,13 +3597,24 @@ dependencies = [
 [[package]]
 name = "hydrant"
 version = "0.1.0"
+source = "git+https://github.com/loocapro/hydrant?rev=2cefe701b1fe05423c26cc23ec0ec169f1a0879e#2cefe701b1fe05423c26cc23ec0ec169f1a0879e"
 dependencies = [
  "agave-event-system",
  "atomic-waker",
  "bytes",
  "crossbeam-utils",
  "libc",
- "tokio",
+]
+
+[[package]]
+name = "hydrant-geyser"
+version = "0.1.0"
+source = "git+https://github.com/loocapro/hydrant?rev=2cefe701b1fe05423c26cc23ec0ec169f1a0879e#2cefe701b1fe05423c26cc23ec0ec169f1a0879e"
+dependencies = [
+ "agave-event-system",
+ "hydrant",
+ "solana-pubkey 4.4.0",
+ "solana-signature",
 ]
 
 [[package]]
@@ -6777,6 +6791,7 @@ dependencies = [
 [[package]]
 name = "shaq"
 version = "5.1.1"
+source = "git+https://github.com/loocapro/shaq?rev=3cc6409db1cc64dda4c3afe085b4f665df32d868#3cc6409db1cc64dda4c3afe085b4f665df32d868"
 dependencies = [
  "libc",
  "loom",

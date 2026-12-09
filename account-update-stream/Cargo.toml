@@ -21,6 +21,7 @@ agave-unstable-api = []
 publisher = [
     "dep:agave-event-system",
     "dep:hydrant",
+    "dep:hydrant-geyser",
     "dep:log",
     "dep:solana-account",
     "dep:solana-accounts-db",
@@ -34,6 +35,7 @@ publisher = [
 [dependencies]
 agave-event-system = { workspace = true, optional = true }
 hydrant = { workspace = true, optional = true }
+hydrant-geyser = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
 solana-account = { workspace = true, optional = true }
 solana-accounts-db = { workspace = true, optional = true }
