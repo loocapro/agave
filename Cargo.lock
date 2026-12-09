@@ -3597,7 +3597,7 @@ dependencies = [
 [[package]]
 name = "hydrant"
 version = "0.1.0"
-source = "git+https://github.com/loocapro/hydrant?rev=fe53f81839acf07686d87ca2b58815b75724a772#fe53f81839acf07686d87ca2b58815b75724a772"
+source = "git+https://github.com/loocapro/hydrant?rev=54c74fbf9a47ba177e254517c734dc40ec7bddf6#54c74fbf9a47ba177e254517c734dc40ec7bddf6"
 dependencies = [
  "agave-event-system",
  "atomic-waker",
@@ -8832,7 +8832,7 @@ checksum = "1ee9c987913768643be3f4fc5f8ec667e8ec19e59e6d131688ade8d1430dafe9"
 [[package]]
 name = "solana-hydrant"
 version = "0.1.0"
-source = "git+https://github.com/loocapro/hydrant?rev=fe53f81839acf07686d87ca2b58815b75724a772#fe53f81839acf07686d87ca2b58815b75724a772"
+source = "git+https://github.com/loocapro/hydrant?rev=54c74fbf9a47ba177e254517c734dc40ec7bddf6#54c74fbf9a47ba177e254517c734dc40ec7bddf6"
 dependencies = [
  "agave-event-system",
  "hydrant",
