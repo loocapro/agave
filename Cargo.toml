@@ -197,8 +197,8 @@ new_without_default = "allow"
 [workspace.dependencies]
 Inflector = "0.11.4"
 agave-account-update-stream = { path = "account-update-stream", version = "=5.0.0-alpha.1", default-features = false, features = ["agave-unstable-api"] }
-hydrant = { git = "https://github.com/loocapro/hydrant", rev = "fd599128cd50a885c2c97430caf2f08d197a1f7e", default-features = false }
-hydrant-solana = { git = "https://github.com/loocapro/hydrant", rev = "fd599128cd50a885c2c97430caf2f08d197a1f7e", default-features = false, features = ["publisher"] }
+hydrant = { git = "https://github.com/loocapro/hydrant", rev = "905a067bdfe9d961fe13d1fcc05762eab5932691", default-features = false }
+solana-hydrant = { git = "https://github.com/loocapro/hydrant", rev = "905a067bdfe9d961fe13d1fcc05762eab5932691", default-features = false }
 agave-banking-stage-ingress-types = { path = "banking-stage-ingress-types", version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
 agave-bls-cert-verify = { path = "bls-cert-verify", version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
 agave-bls-sigverify = { path = "bls-sigverify", version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
@@ -633,9 +633,9 @@ lto = "fat"
 codegen-units = 1
 
 [patch.crates-io]
-# hydrant's ring: the lane note, slot recovery and drained-lane queries
-agave-event-system = { git = "https://github.com/loocapro/agave-sdk", rev = "0e110cb32eb4d011913fe3bc8a245757e9f0db2f" }
-shaq = { git = "https://github.com/loocapro/shaq", rev = "3cc6409db1cc64dda4c3afe085b4f665df32d868" }
+# hydrant's ring: slot recovery, raw payloads and drained-lane queries
+agave-event-system = { git = "https://github.com/loocapro/agave-sdk", rev = "377d3ccf35cf58c04defae64e6bed711370d60f4" }
+shaq = { git = "https://github.com/loocapro/shaq", rev = "b0191ecb560eedf48ba75a410ab9b0d6b780ae3c" }
 blstrs = { git = "https://github.com/anza-xyz/blstrs", rev = "a1faffa3420bdaf4102425c43f00cdd815d4f145" }
 # for details, see https://github.com/anza-xyz/crossbeam/commit/5ee1c6ec671d94db14ed9238eb99e59a84555aad
 crossbeam-epoch = { git = "https://github.com/anza-xyz/crossbeam", rev = "5ee1c6ec671d94db14ed9238eb99e59a84555aad" }

@@ -66,11 +66,11 @@ version = "5.0.0-alpha.1"
 dependencies = [
  "agave-event-system",
  "hydrant",
- "hydrant-solana",
  "log",
  "solana-account",
  "solana-accounts-db",
  "solana-clock",
+ "solana-hydrant",
  "solana-metrics",
  "solana-pubkey 4.4.0",
  "solana-signature",
@@ -157,7 +157,7 @@ dependencies = [
 [[package]]
 name = "agave-event-system"
 version = "0.3.1"
-source = "git+https://github.com/loocapro/agave-sdk?rev=0e110cb32eb4d011913fe3bc8a245757e9f0db2f#0e110cb32eb4d011913fe3bc8a245757e9f0db2f"
+source = "git+https://github.com/loocapro/agave-sdk?rev=377d3ccf35cf58c04defae64e6bed711370d60f4#377d3ccf35cf58c04defae64e6bed711370d60f4"
 dependencies = [
  "agave-event-system-derive",
  "getrandom 0.4.3",
@@ -172,7 +172,7 @@ dependencies = [
 [[package]]
 name = "agave-event-system-derive"
 version = "0.3.0"
-source = "git+https://github.com/loocapro/agave-sdk?rev=0e110cb32eb4d011913fe3bc8a245757e9f0db2f#0e110cb32eb4d011913fe3bc8a245757e9f0db2f"
+source = "git+https://github.com/loocapro/agave-sdk?rev=377d3ccf35cf58c04defae64e6bed711370d60f4#377d3ccf35cf58c04defae64e6bed711370d60f4"
 dependencies = [
  "proc-macro-crate 3.5.0",
  "proc-macro2",
@@ -3597,24 +3597,13 @@ dependencies = [
 [[package]]
 name = "hydrant"
 version = "0.1.0"
-source = "git+https://github.com/loocapro/hydrant?rev=fd599128cd50a885c2c97430caf2f08d197a1f7e#fd599128cd50a885c2c97430caf2f08d197a1f7e"
+source = "git+https://github.com/loocapro/hydrant?rev=905a067bdfe9d961fe13d1fcc05762eab5932691#905a067bdfe9d961fe13d1fcc05762eab5932691"
 dependencies = [
  "agave-event-system",
  "atomic-waker",
  "bytes",
  "crossbeam-utils",
  "libc",
-]
-
-[[package]]
-name = "hydrant-solana"
-version = "0.1.0"
-source = "git+https://github.com/loocapro/hydrant?rev=fd599128cd50a885c2c97430caf2f08d197a1f7e#fd599128cd50a885c2c97430caf2f08d197a1f7e"
-dependencies = [
- "agave-event-system",
- "hydrant",
- "solana-pubkey 4.4.0",
- "solana-signature",
 ]
 
 [[package]]
@@ -6791,7 +6780,7 @@ dependencies = [
 [[package]]
 name = "shaq"
 version = "5.1.1"
-source = "git+https://github.com/loocapro/shaq?rev=3cc6409db1cc64dda4c3afe085b4f665df32d868#3cc6409db1cc64dda4c3afe085b4f665df32d868"
+source = "git+https://github.com/loocapro/shaq?rev=b0191ecb560eedf48ba75a410ab9b0d6b780ae3c#b0191ecb560eedf48ba75a410ab9b0d6b780ae3c"
 dependencies = [
  "libc",
  "loom",
@@ -8839,6 +8828,17 @@ name = "solana-hash-512"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ee9c987913768643be3f4fc5f8ec667e8ec19e59e6d131688ade8d1430dafe9"
+
+[[package]]
+name = "solana-hydrant"
+version = "0.1.0"
+source = "git+https://github.com/loocapro/hydrant?rev=905a067bdfe9d961fe13d1fcc05762eab5932691#905a067bdfe9d961fe13d1fcc05762eab5932691"
+dependencies = [
+ "agave-event-system",
+ "hydrant",
+ "solana-pubkey 4.4.0",
+ "solana-signature",
+]
 
 [[package]]
 name = "solana-inflation"
