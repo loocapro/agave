@@ -16,34 +16,19 @@ all-features = true
 rustdoc-args = ["--cfg=docsrs"]
 
 [features]
-default = ["publisher"]
 agave-unstable-api = []
-publisher = [
-    "dep:agave-event-system",
-    "dep:hydrant",
-    "dep:solana-hydrant",
-    "dep:log",
-    "dep:solana-account",
-    "dep:solana-accounts-db",
-    "dep:solana-clock",
-    "dep:solana-metrics",
-    "dep:solana-pubkey",
-    "dep:solana-signature",
-    "dep:solana-transaction",
-]
 
 [dependencies]
-agave-event-system = { workspace = true, optional = true }
-hydrant = { workspace = true, optional = true }
-solana-hydrant = { workspace = true, optional = true }
-log = { workspace = true, optional = true }
-solana-account = { workspace = true, optional = true }
-solana-accounts-db = { workspace = true, optional = true }
-solana-clock = { workspace = true, optional = true }
-solana-metrics = { workspace = true, optional = true }
-solana-pubkey = { workspace = true, optional = true }
-solana-signature = { workspace = true, optional = true }
-solana-transaction = { workspace = true, optional = true }
+agave-event-system = { workspace = true }
+hydrant = { workspace = true }
+log = { workspace = true }
+solana-account = { workspace = true }
+solana-accounts-db = { workspace = true }
+solana-clock = { workspace = true }
+solana-hydrant = { workspace = true }
+solana-metrics = { workspace = true }
+solana-pubkey = { workspace = true }
+solana-transaction = { workspace = true }
 
 [dev-dependencies]
 solana-pubkey = { workspace = true, features = ["std"] }

@@ -7,19 +7,12 @@
 //! thread and counts what it could not publish. A full ring drops the update;
 //! the validator never blocks.
 
-#[cfg(feature = "publisher")]
-use solana_hydrant::account_event;
-#[cfg(feature = "publisher")]
-mod bench_probe;
-#[cfg(feature = "publisher")]
 mod fan_out;
-#[cfg(feature = "publisher")]
 mod notifier;
 
-#[cfg(feature = "publisher")]
+use solana_hydrant::account_event;
 pub use {
     account_event::{ACCOUNT_UPDATE_STREAM, AccountHeader, AccountUpdate},
-    bench_probe::TimedNotifier,
     fan_out::FanOutNotifier,
     notifier::AccountUpdateStreamNotifier,
 };

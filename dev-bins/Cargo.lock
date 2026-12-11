@@ -59,15 +59,15 @@ name = "agave-account-update-stream"
 version = "5.0.0-alpha.1"
 dependencies = [
  "agave-event-system",
+ "hydrant",
  "log",
  "solana-account",
  "solana-accounts-db",
  "solana-clock",
+ "solana-hydrant",
  "solana-metrics",
  "solana-pubkey 4.4.0",
- "solana-signature",
  "solana-transaction",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3002,6 +3002,18 @@ dependencies = [
  "subtle",
  "typenum",
  "zeroize",
+]
+
+[[package]]
+name = "hydrant"
+version = "0.1.0"
+source = "git+https://github.com/loocapro/hydrant?rev=54c74fbf9a47ba177e254517c734dc40ec7bddf6#54c74fbf9a47ba177e254517c734dc40ec7bddf6"
+dependencies = [
+ "agave-event-system",
+ "atomic-waker",
+ "bytes",
+ "crossbeam-utils",
+ "libc",
 ]
 
 [[package]]
@@ -6922,6 +6934,17 @@ name = "solana-hash-512"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ee9c987913768643be3f4fc5f8ec667e8ec19e59e6d131688ade8d1430dafe9"
+
+[[package]]
+name = "solana-hydrant"
+version = "0.1.0"
+source = "git+https://github.com/loocapro/hydrant?rev=54c74fbf9a47ba177e254517c734dc40ec7bddf6#54c74fbf9a47ba177e254517c734dc40ec7bddf6"
+dependencies = [
+ "agave-event-system",
+ "hydrant",
+ "solana-pubkey 4.4.0",
+ "solana-signature",
+]
 
 [[package]]
 name = "solana-inflation"

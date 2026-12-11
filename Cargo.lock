@@ -73,7 +73,6 @@ dependencies = [
  "solana-hydrant",
  "solana-metrics",
  "solana-pubkey 4.4.0",
- "solana-signature",
  "solana-transaction",
  "tempfile",
 ]

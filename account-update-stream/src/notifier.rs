@@ -1,8 +1,5 @@
 use {
-    crate::{
-        account_event::{ACCOUNT_STREAM_CONFIG, AccountHeader, AccountUpdate},
-        bench_probe::PublishLog,
-    },
+    crate::account_event::{ACCOUNT_STREAM_CONFIG, AccountHeader, AccountUpdate},
     agave_event_system::{CreateStreamError, EventSystem, publisher::PublishError},
     hydrant::ring::{Lane, Stream},
     log::warn,
@@ -26,33 +23,10 @@ use {
     },
 };
 
-fn header_at_commit(
-    slot: Slot,
-    bank_id: BankId,
-    pubkey: &Pubkey,
-    account: &AccountSharedData,
-    txn: &Option<&SanitizedTransaction>,
-    write_version: u64,
-) -> AccountHeader {
-    AccountHeader {
-        // The lane stamps every cell itself; the header's stamp is never written.
-        published_at_ns: 0,
-        slot,
-        bank_id: bank_id.into(),
-        write_version,
-        pubkey: *pubkey,
-        owner: *account.owner(),
-        lamports: account.lamports(),
-        executable: account.executable(),
-        rent_epoch: account.rent_epoch(),
-        txn_signature: txn.map(|txn| *txn.signature()),
-    }
-}
-
 static NEXT_NOTIFIER_ID: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
-    static BINDING: RefCell<Binding> = const { RefCell::new(Binding::Unbound) };
+    static BINDING: RefCell<Option<Binding>> = const { RefCell::new(None) };
 }
 
 /// Created before the ledger loads and attached once the event system exists,
@@ -61,7 +35,6 @@ pub struct AccountUpdateStreamNotifier {
     id: u64,
     stream: OnceLock<Stream<AccountUpdate>>,
     drops: DropCounters,
-    publish_log: Option<PublishLog>,
 }
 
 impl fmt::Debug for AccountUpdateStreamNotifier {
@@ -80,7 +53,6 @@ impl Default for AccountUpdateStreamNotifier {
             id: NEXT_NOTIFIER_ID.fetch_add(1, Ordering::Relaxed),
             stream: OnceLock::new(),
             drops: DropCounters::default(),
-            publish_log: PublishLog::from_env(),
         }
     }
 }
@@ -94,24 +66,23 @@ impl AccountUpdateStreamNotifier {
         Ok(())
     }
 
-    fn publish(&self, header: &AccountHeader, data: &[u8]) -> Result<(), DroppedUpdate> {
-        self.with_lane(|lane| lane.publish(header, data))?
-            .map_err(DroppedUpdate::from)
-    }
-
+    /// Runs `use_lane` on the lane this thread holds on this notifier's
+    /// stream, binding one on the thread's first call.
     fn with_lane<R>(
         &self,
         use_lane: impl FnOnce(&mut Lane<AccountUpdate>) -> R,
-    ) -> Result<R, LaneUnavailable> {
-        let stream = self.stream.get().ok_or(LaneUnavailable::Detached)?;
+    ) -> Result<R, DroppedUpdate> {
+        let stream = self.stream.get().ok_or(DroppedUpdate::Detached)?;
         BINDING.with_borrow_mut(|binding| {
-            if !binding.belongs_to(self.id) {
-                *binding = Binding::bind(self.id, stream);
-            }
-            match binding {
-                Binding::Bound { lane, .. } => Ok(use_lane(lane)),
-                Binding::Unbound | Binding::Exhausted { .. } => Err(LaneUnavailable::Exhausted),
-            }
+            let binding = match binding {
+                Some(binding) if binding.notifier_id == self.id => binding,
+                _ => binding.insert(Binding::bind(self.id, stream)),
+            };
+            binding
+                .lane
+                .as_mut()
+                .map(use_lane)
+                .ok_or(DroppedUpdate::NoLane)
         })
     }
 }
@@ -120,18 +91,15 @@ impl AccountsUpdateNotifierInterface for AccountUpdateStreamNotifier {
     fn account_notifications_enabled(&self) -> bool {
         match self.with_lane(|lane| lane.is_enabled()) {
             Ok(enabled) => enabled,
-            Err(LaneUnavailable::Detached) => false,
+            Err(DroppedUpdate::Detached) => false,
             // Keep notifications flowing so the lost updates are counted, not silently skipped.
-            Err(LaneUnavailable::Exhausted) => true,
+            Err(_) => true,
         }
     }
 
     fn notify_bank_creation(&self, slot: Slot, _parent: Option<Slot>, _bank_id: BankId) {
         if self.stream.get().is_some() {
             self.drops.report(slot);
-        }
-        if let Some(log) = &self.publish_log {
-            log.flush();
         }
     }
 
@@ -148,12 +116,22 @@ impl AccountsUpdateNotifierInterface for AccountUpdateStreamNotifier {
         pubkey: &Pubkey,
         write_version: u64,
     ) {
-        let header = header_at_commit(slot, bank_id, pubkey, account, txn, write_version);
-        let stamp = self.publish_log.as_ref().and_then(|log| log.stamp(write_version, account.data().len()));
-        let published = self.publish(&header, account.data());
-        if let (Some(log), Some(at_ns)) = (&self.publish_log, stamp) {
-            log.record(write_version, slot, at_ns, account.data().len(), published.is_ok());
-        }
+        let header = AccountHeader {
+            // The lane stamps every cell itself; the header's stamp is never written.
+            published_at_ns: 0,
+            slot,
+            bank_id: bank_id.into(),
+            write_version,
+            pubkey: *pubkey,
+            owner: *account.owner(),
+            lamports: account.lamports(),
+            executable: account.executable(),
+            rent_epoch: account.rent_epoch(),
+            txn_signature: txn.map(|txn| *txn.signature()),
+        };
+        let published = self
+            .with_lane(|lane| lane.publish(&header, account.data()))
+            .and_then(|published| published.map_err(DroppedUpdate::from));
         if let Err(dropped) = published {
             self.drops.count(dropped);
         }
@@ -164,43 +142,24 @@ impl AccountsUpdateNotifierInterface for AccountUpdateStreamNotifier {
     fn notify_end_of_restore_from_snapshot(&self) {}
 }
 
-enum Binding {
-    Unbound,
-    Bound {
-        notifier_id: u64,
-        lane: Lane<AccountUpdate>,
-    },
-    Exhausted {
-        notifier_id: u64,
-    },
+/// The lane a thread holds on one notifier's stream, or none when the stream
+/// had no lane left for it.
+struct Binding {
+    notifier_id: u64,
+    lane: Option<Lane<AccountUpdate>>,
 }
 
 impl Binding {
     fn bind(notifier_id: u64, stream: &Stream<AccountUpdate>) -> Self {
-        match stream.try_lane() {
-            Some(lane) => Self::Bound { notifier_id, lane },
-            None => {
-                warn!(
-                    "account update stream has no free lane for thread {:?}; its updates are \
-                     dropped",
-                    thread::current().name()
-                );
-                Self::Exhausted { notifier_id }
-            }
+        let lane = stream.try_lane();
+        if lane.is_none() {
+            warn!(
+                "account update stream has no free lane for thread {:?}; its updates are dropped",
+                thread::current().name()
+            );
         }
+        Self { notifier_id, lane }
     }
-
-    fn belongs_to(&self, id: u64) -> bool {
-        match self {
-            Self::Unbound => false,
-            Self::Bound { notifier_id, .. } | Self::Exhausted { notifier_id } => *notifier_id == id,
-        }
-    }
-}
-
-enum LaneUnavailable {
-    Detached,
-    Exhausted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,15 +175,6 @@ impl From<PublishError> for DroppedUpdate {
         match error {
             PublishError::FailedToSend => Self::RingFull,
             PublishError::Serialization(_) => Self::Oversized,
-        }
-    }
-}
-
-impl From<LaneUnavailable> for DroppedUpdate {
-    fn from(unavailable: LaneUnavailable) -> Self {
-        match unavailable {
-            LaneUnavailable::Detached => Self::Detached,
-            LaneUnavailable::Exhausted => Self::NoLane,
         }
     }
 }
@@ -339,14 +289,12 @@ mod tests {
             }
         }
 
-        fn receive_cells(
-            subscriber: &mut Subscriber<Typed<AccountUpdate>>,
-        ) -> Vec<AccountUpdate> {
+        fn receive_cells(subscriber: &mut Subscriber<Typed<AccountUpdate>>) -> Vec<AccountUpdate> {
             let mut cells = Vec::new();
             loop {
                 let message = subscriber.recv_timeout(Duration::from_secs(1)).unwrap();
                 let cell: AccountUpdate = message.decode().unwrap();
-                let last = cell.chunk_index + 1 == cell.chunk_count;
+                let last = cell.chunk_index.saturating_add(1) == cell.chunk_count;
                 cells.push(cell);
                 if last {
                     return cells;
@@ -371,9 +319,13 @@ mod tests {
 
             let chunks = receive_cells(&mut subscriber);
             assert_eq!(chunks.len(), 4);
-            assert!(chunks.iter().all(|cell| cell.lane_seq == small[0].lane_seq + 1
-                && cell.lane_nonce == small[0].lane_nonce
-                && cell.write_version == 100));
+            assert!(
+                chunks
+                    .iter()
+                    .all(|cell| cell.lane_seq == small[0].lane_seq + 1
+                        && cell.lane_nonce == small[0].lane_nonce
+                        && cell.write_version == 100)
+            );
             assert_eq!(chunks.concat_data(), large);
         }
 
@@ -394,7 +346,9 @@ mod tests {
 
         impl ConcatData for Vec<AccountUpdate> {
             fn concat_data(&self) -> Vec<u8> {
-                self.iter().flat_map(|cell| cell.data.iter().copied()).collect()
+                self.iter()
+                    .flat_map(|cell| cell.data.iter().copied())
+                    .collect()
             }
         }
     }
