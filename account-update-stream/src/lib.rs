@@ -10,7 +10,7 @@
 mod fan_out;
 mod notifier;
 
-use solana_hydrant::account_event;
+use hydrant_solana::account_event;
 pub use {
     account_event::{ACCOUNT_UPDATE_STREAM, AccountHeader, AccountUpdate},
     fan_out::FanOutNotifier,

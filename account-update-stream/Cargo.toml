@@ -21,11 +21,11 @@ agave-unstable-api = []
 [dependencies]
 agave-event-system = { workspace = true }
 hydrant = { workspace = true }
+hydrant-solana = { workspace = true }
 log = { workspace = true }
 solana-account = { workspace = true }
 solana-accounts-db = { workspace = true }
 solana-clock = { workspace = true }
-solana-hydrant = { workspace = true }
 solana-metrics = { workspace = true }
 solana-pubkey = { workspace = true }
 solana-transaction = { workspace = true }
