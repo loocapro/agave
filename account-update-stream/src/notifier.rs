@@ -117,8 +117,6 @@ impl AccountsUpdateNotifierInterface for AccountUpdateStreamNotifier {
         write_version: u64,
     ) {
         let header = AccountHeader {
-            // The lane stamps every cell itself; the header's stamp is never written.
-            published_at_ns: 0,
             slot,
             bank_id: bank_id.into(),
             write_version,

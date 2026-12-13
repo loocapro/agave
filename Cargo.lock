@@ -156,7 +156,7 @@ dependencies = [
 [[package]]
 name = "agave-event-system"
 version = "0.3.1"
-source = "git+https://github.com/loocapro/agave-sdk?rev=377d3ccf35cf58c04defae64e6bed711370d60f4#377d3ccf35cf58c04defae64e6bed711370d60f4"
+source = "git+https://github.com/loocapro/agave-sdk?rev=c7810ee08a9ab034488ec2efaf511a9a300ba4cd#c7810ee08a9ab034488ec2efaf511a9a300ba4cd"
 dependencies = [
  "agave-event-system-derive",
  "getrandom 0.4.3",
@@ -171,7 +171,7 @@ dependencies = [
 [[package]]
 name = "agave-event-system-derive"
 version = "0.3.0"
-source = "git+https://github.com/loocapro/agave-sdk?rev=377d3ccf35cf58c04defae64e6bed711370d60f4#377d3ccf35cf58c04defae64e6bed711370d60f4"
+source = "git+https://github.com/loocapro/agave-sdk?rev=c7810ee08a9ab034488ec2efaf511a9a300ba4cd#c7810ee08a9ab034488ec2efaf511a9a300ba4cd"
 dependencies = [
  "proc-macro-crate 3.5.0",
  "proc-macro2",
@@ -3596,7 +3596,7 @@ dependencies = [
 [[package]]
 name = "hydrant"
 version = "0.1.0"
-source = "git+https://github.com/loocapro/hydrant?rev=54c74fbf9a47ba177e254517c734dc40ec7bddf6#54c74fbf9a47ba177e254517c734dc40ec7bddf6"
+source = "git+https://github.com/loocapro/hydrant?rev=81c1de517c5ec97b4c8c359fb16edf31597a8cb6#81c1de517c5ec97b4c8c359fb16edf31597a8cb6"
 dependencies = [
  "agave-event-system",
  "atomic-waker",
@@ -6779,7 +6779,7 @@ dependencies = [
 [[package]]
 name = "shaq"
 version = "5.1.1"
-source = "git+https://github.com/loocapro/shaq?rev=b0191ecb560eedf48ba75a410ab9b0d6b780ae3c#b0191ecb560eedf48ba75a410ab9b0d6b780ae3c"
+source = "git+https://github.com/loocapro/shaq?rev=691248cbbea43e0dd35700dbdf28f617cc69bc4e#691248cbbea43e0dd35700dbdf28f617cc69bc4e"
 dependencies = [
  "libc",
  "loom",
@@ -8831,7 +8831,7 @@ checksum = "1ee9c987913768643be3f4fc5f8ec667e8ec19e59e6d131688ade8d1430dafe9"
 [[package]]
 name = "solana-hydrant"
 version = "0.1.0"
-source = "git+https://github.com/loocapro/hydrant?rev=54c74fbf9a47ba177e254517c734dc40ec7bddf6#54c74fbf9a47ba177e254517c734dc40ec7bddf6"
+source = "git+https://github.com/loocapro/hydrant?rev=81c1de517c5ec97b4c8c359fb16edf31597a8cb6#81c1de517c5ec97b4c8c359fb16edf31597a8cb6"
 dependencies = [
  "agave-event-system",
  "hydrant",
